@@ -1,23 +1,66 @@
-// Index：使用 HarmonyOS 6.1 原生 HdsTabs 沉浸材质底部胶囊。
+// 顶层滚动内容与原生沉浸光感 Dock 分层；进入任何子页时只保留该子页。
 
 import { DividerMode, HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
 import { isPhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
 import { HomePage } from './HomePage';
-import { ProxyPage } from './ProxyPage';
 import { ConfigurationPage } from './ConfigurationPage';
 import { MorePage } from './MorePage';
+
+/** 本版只展示首页、配置、工具。 */
+const TAB_HOME = 0;
+const TAB_CONFIG = 1;
+const TAB_TOOLS = 2;
+const DOCK_HEIGHT = 52;
+const DOCK_COMPACT_MARGIN = 8;
+const DOCK_WIDE_MARGIN = 24;
+const DOCK_CONTENT_GAP = 16;
+const DOCK_GRADIENT_HEIGHT = 88;
+const DOCK_SIDE_MARGIN = 16;
 
 @Entry
 @Component
 struct Index {
   @StorageLink('currentWidthBreakpoint') widthBp: number = 1;
   @State currentIndex: number = 0;
+  @State private configDestinationVisible: boolean = false;
+  @State private toolDestinationVisible: boolean = false;
+
+  private dockMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
+  private dockMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
+
+  aboutToAppear(): void {
+    try {
+      const materials = hdsMaterial.getSystemMaterialTypes();
+      // AV/系统版本可能对最高档的采样阴影作矩形裁切。柔和档仍由系统绘制沉浸光感。
+      if (materials.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
+        this.dockMaterialType = hdsMaterial.MaterialType.IMMERSIVE;
+        this.dockMaterialLevel = hdsMaterial.MaterialLevel.GENTLE;
+      }
+    } catch (_) {
+      // 未知能力交给系统自适应，不用自绘磨砂兜底。
+    }
+  }
+
+  private dockBottomMargin(): number {
+    return isPhoneBreakpoint(this.widthBp) ? DOCK_COMPACT_MARGIN : DOCK_WIDE_MARGIN;
+  }
+
+  private dockClearance(): number {
+    // Dock 锚定在正常布局的底部安全区；系统手势条不再重复加到滚动尾距。
+    return DOCK_HEIGHT + this.dockBottomMargin() + DOCK_CONTENT_GAP;
+  }
+
+  private showDock(): boolean {
+    return this.currentIndex === TAB_HOME ||
+      (this.currentIndex === TAB_CONFIG && !this.configDestinationVisible) ||
+      (this.currentIndex === TAB_TOOLS && !this.toolDestinationVisible);
+  }
+
   /** 卡片 router 事件进入应用时，由 EntryAbility.onNewWant 置位，强制回到首页 Tab。 */
   @StorageLink('ClashH.openHomeEpoch') @Watch('onOpenHome') openHomeEpoch: number = 0;
 
   private onOpenHome(): void {
-    this.currentIndex = 0;
+    this.currentIndex = TAB_HOME;
   }
 
   /** 使用系统 Symbol，选中态与文字共享品牌色。 */
@@ -41,54 +84,87 @@ struct Index {
     .accessibilityDescription(`切换到${label}页面`)
   }
 
-  build() {
-    HdsTabs({
-      barPosition: BarPosition.End,
-      index: this.currentIndex
-    }) {
-      TabContent() { HomePage({ active: this.currentIndex === 0 }) }
-        .backgroundColor($r('app.color.background'))
-        .tabBar(this.TabBuilder(0, $r('sys.symbol.house_fill'), '首页'))
-      TabContent() { ProxyPage({ active: this.currentIndex === 1 }) }
-        .backgroundColor($r('app.color.background'))
-        .tabBar(this.TabBuilder(1, $r('sys.symbol.wifi_router_fill'), '代理'))
-      TabContent() { ConfigurationPage({ active: this.currentIndex === 2 }) }
-        .backgroundColor($r('app.color.background'))
-        .tabBar(this.TabBuilder(2, $r('sys.symbol.doc_text_fill'), '配置'))
-      TabContent() { MorePage() }
-        .backgroundColor($r('app.color.background'))
-        .tabBar(this.TabBuilder(3, $r('sys.symbol.square_grid_2x2'), '工具'))
+  @Builder
+  private TransparentTab() {
+    Column()
+      .width('100%').height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private MainDock() {
+    HdsTabs({ barPosition: BarPosition.End, index: this.currentIndex }) {
+      TabContent() { this.TransparentTab() }
+        .backgroundColor(Color.Transparent)
+        .tabBar(this.TabBuilder(TAB_HOME, $r('sys.symbol.house_fill'), '首页'))
+      TabContent() { this.TransparentTab() }
+        .backgroundColor(Color.Transparent)
+        .tabBar(this.TabBuilder(TAB_CONFIG, $r('sys.symbol.doc_text_fill'), '配置'))
+      TabContent() { this.TransparentTab() }
+        .backgroundColor(Color.Transparent)
+        .tabBar(this.TabBuilder(TAB_TOOLS, $r('sys.symbol.square_grid_2x2'), '工具'))
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.background'))
+    // 浮动胶囊尺寸归 HDS；透明宿主贴合视口，避免局部视口裁切原生采样与阴影。
+    .width('100%').height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
     .vertical(false)
     .barMode(BarMode.Fixed)
-    .barHeight(52)
+    .barHeight(DOCK_HEIGHT)
     .barOverlap(true)
     .divider({ mode: DividerMode.NONE })
     .scrollable(false)
     .animationDuration(220)
     .barFloatingStyle({
-      barWidth: { smallWidth: 300, mediumWidth: 360, largeWidth: 424 },
-      barSideMargin: 16,
-      // HdsTabs 已会自动避让系统底部手势区。手机端再保留 24vp
-      // 会变成双重间距，因此只留一个较紧凑的光学边距。
-      // xs / sm / 阔直板手机均使用紧凑底边距；600vp 起按大屏处理。
-      barBottomMargin: isPhoneBreakpoint(this.widthBp) ? 8 : 24,
-      gradientMask: { maskColor: Color.Transparent, maskHeight: 88 },
+      barWidth: { smallWidth: 264, mediumWidth: 306, largeWidth: 354 },
+      barSideMargin: DOCK_SIDE_MARGIN,
+      barBottomMargin: this.dockBottomMargin(),
+      gradientMask: { maskColor: Color.Transparent, maskHeight: DOCK_GRADIENT_HEIGHT },
       adaptToHandedness: false,
       systemMaterialEffect: {
-        materialType: hdsMaterial.MaterialType.IMMERSIVE,
-        // EXQUISITE 在手机模拟器上会产生胶囊底部的矩形采样块；
-        // 真机保留精致材质，模拟器使用系统中性材质。
-        materialLevel: deviceInfo.productModel.toLowerCase().includes('emulator')
-          ? hdsMaterial.MaterialLevel.GENTLE
-          : hdsMaterial.MaterialLevel.EXQUISITE
+        materialType: this.dockMaterialType,
+        materialLevel: this.dockMaterialLevel
       },
-      thermoCtrl: true,
-      barOpacity: 0.80
+      thermoCtrl: true
     })
-    .onChange((index: number) => { this.currentIndex = index; })
+    .onChange((index: number) => {
+      if (index !== this.currentIndex) {
+        this.currentIndex = index;
+      }
+    })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Stack({ alignContent: Alignment.Top }) {
+        HomePage({
+          active: this.currentIndex === TAB_HOME,
+          dockClearance: this.dockClearance(),
+          onGoConfig: () => { this.currentIndex = TAB_CONFIG; }
+        })
+          .visibility(this.currentIndex === TAB_HOME ? Visibility.Visible : Visibility.None)
+        ConfigurationPage({
+          active: this.currentIndex === TAB_CONFIG,
+          dockClearance: this.dockClearance(),
+          onDestinationVisibilityChanged: (visible: boolean) => { this.configDestinationVisible = visible; }
+        })
+          .visibility(this.currentIndex === TAB_CONFIG ? Visibility.Visible : Visibility.None)
+        MorePage({
+          dockClearance: this.dockClearance(),
+          onDestinationVisibilityChanged: (visible: boolean) => { this.toolDestinationVisible = visible; }
+        })
+          .visibility(this.currentIndex === TAB_TOOLS ? Visibility.Visible : Visibility.None)
+      }
+      .width('100%').height('100%')
+
+      if (this.showDock()) {
+        this.MainDock()
+      }
+    }
+    .width('100%').height('100%')
+    .backgroundColor($r('app.color.background'))
+    .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

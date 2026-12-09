@@ -1,6 +1,7 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { isProxyGroup, ProxyType } from '../main/ets/models/Proxy';
 import { RpcMethod, RPC_EOF } from '../main/ets/core/RpcProtocol';
+import trafficStatsTest from './TrafficStats.test';
 
 export default function proxyCoreContractTest() {
   describe('ProxyCoreContract', () => {
@@ -18,4 +19,5 @@ export default function proxyCoreContractTest() {
       expect(RPC_EOF.length).assertLarger(0);
     });
   });
+  trafficStatsTest();
 }

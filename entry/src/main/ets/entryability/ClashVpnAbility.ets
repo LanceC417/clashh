@@ -7,6 +7,7 @@ import { parseYaml } from '../utils/YamlParser';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { pushVpnGoneToForms } from '../service/CardDisconnectPush';
 import { applyDomesticDirectRules } from '../service/DomesticDirectRules';
+import { MonthlyTrafficRecorder, MonthlyTrafficSnapshot, TrafficCounters } from '../service/MonthlyTrafficRecorder';
 import {
   AppState,
   SocketProxyService,
@@ -14,7 +15,9 @@ import {
   RpcMethod,
   RpcRequest,
   RpcResult,
-  RPC_EOF
+  RPC_EOF,
+  SESSION_ANCHOR_VERSION,
+  SessionAnchor
 } from 'proxy_core';
 import {
   initClash,
@@ -56,6 +59,18 @@ interface DelayRequest {
   'proxy-name': string;
   timeout: number;
   'test-url': string;
+}
+
+/** 内核连接总量计数（getConnections 同瞬 payload 的子集，会话锚点用）。 */
+interface ConnectionsCounter {
+  uploadTotal?: number;
+  downloadTotal?: number;
+}
+
+interface TrafficAccountingSample {
+  connections: string;
+  monthly: MonthlyTrafficSnapshot;
+  anchor: SessionAnchor | null;
 }
 
 interface TunnelStateResponse {
@@ -238,8 +253,14 @@ class ClashVpnServiceImpl extends ClashVpnService {
   private coreInitialized: boolean = false;
   private running: boolean = false;
   private startedAt: number = 0;
+  private trafficSessionAnchor: SessionAnchor | null = null;
   private optionState: OptionState = {};
   private loadedProfileId: string = '';
+  private monthlyTraffic: MonthlyTrafficRecorder;
+  private monthlyTimer: number = -1;
+  private lastMonthlyObservation: number = 0;
+  private monthlySwitchingProfile: boolean = false;
+  private monthlyAppliedProfileId: string = '';
   /** 上次 Load 时应用的运行参数签名，用来判断「能不能跳过重载」。 */
   private loadedOptionsSig: string = '';
   /** 内核当前实际生效的代理模式，供 UI 展示，避免把默认值误当成真实值。 */
@@ -247,6 +268,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
 
   constructor(context: common.Context) {
     super(context);
+    this.monthlyTraffic = new MonthlyTrafficRecorder(context);
   }
 
   async init(): Promise<void> {
@@ -313,13 +335,65 @@ class ClashVpnServiceImpl extends ClashVpnService {
   override async stopVpn(): Promise<void> {
     stopLog();
     if (this.running) {
+      this.captureMonthlyTraffic();
       stopTun();
       stopListener();
+      this.captureMonthlyTraffic();
+      if (this.monthlyTimer >= 0) {
+        clearInterval(this.monthlyTimer);
+        this.monthlyTimer = -1;
+      }
       this.running = false;
       this.startedAt = 0;
+      this.trafficSessionAnchor = null;
       AppState.setCoreRunning(false);
     }
     await super.stopVpn();
+    await this.monthlyTraffic.flush();
+  }
+
+  private captureMonthlyTraffic(counters?: TrafficCounters, at: number = Date.now()): void {
+    if (!this.running || this.monthlySwitchingProfile || !this.monthlyAppliedProfileId) return;
+    const sample = counters ?? this.readNativeConnectionCounters();
+    if (sample) {
+      this.monthlyTraffic.observe(this.monthlyAppliedProfileId, sample, at);
+      this.lastMonthlyObservation = at;
+    }
+  }
+
+  private readNativeConnectionCounters(): TrafficCounters | null {
+    try {
+      return this.readConnectionCounters(getConnections());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private readConnectionCounters(raw: string): TrafficCounters | null {
+    try {
+      const payload = JSON.parse(raw) as ConnectionsCounter;
+      const up = payload.uploadTotal ?? -1;
+      const down = payload.downloadTotal ?? -1;
+      if (Number.isSafeInteger(up) && up >= 0 && Number.isSafeInteger(down) && down >= 0) {
+        return { up, down };
+      }
+    } catch (_) {
+      // An invalid native payload cannot establish a counter baseline.
+    }
+    return null;
+  }
+
+  private trafficAccountingSample(): string {
+    // A and C use the same native byte snapshot. The UI must not compare a fresh
+    // session counter with an older asynchronously persisted monthly snapshot.
+    const connections: string = getConnections();
+    const at = Date.now();
+    const counters = this.readConnectionCounters(connections);
+    if (counters) this.captureMonthlyTraffic(counters, at);
+    const sample: TrafficAccountingSample = {
+      connections, monthly: this.monthlyTraffic.currentSnapshot(at), anchor: this.trafficSessionAnchor
+    };
+    return JSON.stringify(sample);
   }
 
   private async handleRawRequest(client: socket.LocalSocketConnection, raw: string): Promise<void> {
@@ -351,6 +425,10 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.QueryTrafficNow:
         return getTraffic();
       case RpcMethod.QueryTunnelState:
+        // 首页已经查询系统网卡。独立返回扩展自身状态，不把同一系统快照重复计为两份证据。
+        if (request.params[0] === 'core-only') {
+          return JSON.stringify({ running: this.running });
+        }
         const systemVpnActive = await isOwnVpnActive();
         return JSON.stringify({
           running: this.running && systemVpnActive !== false,
@@ -379,7 +457,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.HealthCheckBatch:
         return this.testDelayBatch(request);
       case RpcMethod.QueryConnections:
-        return getConnections();
+        return request.params[0] === 'with-monthly' ? this.trafficAccountingSample() : getConnections();
       case RpcMethod.CloseConnection:
         closeConnection(this.stringParam(request, 0, '连接 ID'));
         return '{"status":"ok"}';
@@ -396,7 +474,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.ValidConfig:
         return validateConfig(this.stringParam(request, 0, '配置内容'));
       case RpcMethod.Reset:
+        this.captureMonthlyTraffic();
         resetTraffic();
+        this.monthlyTraffic.begin(this.monthlyAppliedProfileId, this.readNativeConnectionCounters(), Date.now());
         return '{"status":"ok"}';
       case RpcMethod.SetLogObserver:
         this.observeLogs(client);
@@ -484,6 +564,10 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
     try {
       await this.protectProcess();
+      // Capture the starting core counters before either listener or TUN can handle a packet.
+      await this.monthlyTraffic.load();
+      const startingCounters = this.readNativeConnectionCounters();
+      this.monthlyTraffic.begin(this.monthlyAppliedProfileId, startingCounters, Date.now());
       startListener();
       startTun(tunFd, (id: number, fd: number) => {
         this.protect(fd).then(() => {
@@ -494,11 +578,62 @@ class ClashVpnServiceImpl extends ClashVpnService {
       });
       this.running = true;
       this.startedAt = Date.now();
+      this.lastMonthlyObservation = 0;
+      this.monthlyTimer = setInterval(() => {
+        // No duplicate native query when the foreground already samples the same counter.
+        if (Date.now() - this.lastMonthlyObservation >= 1000) this.captureMonthlyTraffic();
+      }, 1000);
       AppState.setCoreRunning(true);
+      // 会话锚点（m01272）：VPN 启动成功点绑定不可变会话身份与起始计数。
+      // UI 侧只认锚点，重启/晚加入回放同一会话，不再用挂钟反推纪元。
+      // best-effort：写入失败不影响隧道建立，UI 回退 legacy 纪元路径。
+      await this.writeSessionAnchor(startingCounters);
       return JSON.stringify({ status: 'ok', running: true });
     } catch (error) {
       await super.stopVpn();
       throw new Error((error as Error).message);
+    }
+  }
+
+  /**
+   * 写入会话锚点（m01272）。调用点：startCore 成功置 running=true 之后。
+   * 内容仅会话身份与启动字节（无端点无日志），与 VpnSessionStore 同目录，
+   * 供 UI 进程（TrafficSessionService）跨进程读取。内部全部吞错。
+   */
+  private async writeSessionAnchor(startingCounters: TrafficCounters | null): Promise<void> {
+    try {
+      if (!this.monthlyAppliedProfileId || this.startedAt <= 0 || !startingCounters) {
+        return;
+      }
+      const sessionId: string = this.monthlyAppliedProfileId + '@' + this.startedAt;
+      const startUp: number = startingCounters.up;
+      const startDown: number = startingCounters.down;
+      const anchor: SessionAnchor = {
+        v: SESSION_ANCHOR_VERSION,
+        sessionId: sessionId,
+        profileId: this.monthlyAppliedProfileId,
+        startedAtMs: this.startedAt,
+        startUp: startUp >= 0 ? startUp : 0,
+        startDown: startDown >= 0 ? startDown : 0
+      };
+      this.trafficSessionAnchor = anchor;
+      const path: string = this.context.filesDir + '/traffic_session_anchor.json';
+      const tempPath: string = path + '.tmp';
+      let file: fileIo.File | undefined = undefined;
+      try {
+        file = await fileIo.open(tempPath,
+          fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+        await fileIo.write(file.fd, JSON.stringify(anchor));
+        await fileIo.close(file);
+        file = undefined;
+        await fileIo.rename(tempPath, path);
+      } finally {
+        if (file) {
+          await fileIo.close(file);
+        }
+      }
+    } catch {
+      // 锚点是 best-effort：任何失败都不应影响已建立的隧道。
     }
   }
 
@@ -609,12 +744,38 @@ class ClashVpnServiceImpl extends ClashVpnService {
     lap('selectedMap');
     const encodedRequest: string = JSON.stringify(updateRequest);
     lap('stringify');
+    // Keep global cumulative counters mapped to the actually running profile.
+    // Bytes during an async profile handoff are ambiguous; do not attribute them speculatively.
+    const changingProfile = this.running && this.monthlyAppliedProfileId !== profileId;
+    if (changingProfile) {
+      this.captureMonthlyTraffic();
+      this.monthlySwitchingProfile = true;
+    }
+    try {
+      return await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile);
+    } finally {
+      this.monthlySwitchingProfile = false;
+      if (changingProfile) {
+        this.captureMonthlyTraffic();
+      }
+    }
+  }
+
+  private async applyLoadedConfig(encodedRequest: string, profileId: string, appliedMode: string,
+    lap: (label: string) => void, changingProfile: boolean): Promise<string> {
     const result: string = await updateConfig(encodedRequest);
     lap('nativeUpdate');
     // 两代内核的成功返回值不同：仓库内 shipped 版返回空串，用本仓库 Go 源码重编后返回
     // {"status":"valid"}。只把 {"status":"invalid"...} 当失败，两种产物都能跑。
     if (result.length > 0 && result.indexOf('"status":"invalid"') >= 0) {
       throw new Error('配置加载失败: ' + result);
+    }
+    this.monthlyAppliedProfileId = profileId;
+    if (changingProfile) {
+      const at = Date.now();
+      const baseline = this.readNativeConnectionCounters();
+      this.monthlyTraffic.begin(profileId, baseline, at);
+      this.monthlySwitchingProfile = false;
     }
     if (this.optionState.dns) {
       await updateDns(this.optionState.dns);

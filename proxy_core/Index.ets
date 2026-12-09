@@ -10,4 +10,16 @@ export { ConnectionInfo, ConnectionMetaData } from './src/main/ets/models/Connec
 export { Profile, ProfileType, SubscriptionInfo } from './src/main/ets/models/Profile';
 export { ClashConfig, TunConfig, DnsConfig, ProxyMode, TunStack } from './src/main/ets/models/ClashConfig';
 export { TrafficInfo, LogInfo, LogLevel, IpInfo } from './src/main/ets/models/Common';
+export {
+  TRAFFIC_UNKNOWN_EGRESS, TRAFFIC_UNKNOWN_RULE, TRAFFIC_OVERFLOW_GROUP,
+  TRAFFIC_MAX_CLOSED_GROUPS, TRAFFIC_MAX_FROZEN_IDS, APP_ATTRIBUTION_UNAVAILABLE_REASON,
+  FlowSample, TrafficGroupBytes, TrafficBreakdown,
+  FrozenFlowContribution, SessionByteBaseline, omitRecordKey, copyTrafficGroupMap,
+  trafficEgressOf, trafficRuleOf, aggregateTrafficFlows, mergeTrafficGroupMaps,
+  flowSampleFromConnection, TrafficSessionLedger,
+  trafficSessionIdOf, trafficEpochSecOf,
+  SESSION_ANCHOR_VERSION, SESSION_ANCHOR_MAX_DRIFT_MS,
+  SessionAnchor, SessionResolveInput, SessionResolution,
+  resolveSessionAnchor
+} from './src/main/ets/models/Common';
 export { AppState } from './src/main/ets/state/AppState';

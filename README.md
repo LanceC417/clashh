@@ -5,74 +5,54 @@
 > 鸿蒙原生 Clash 客户端 —— 基于 [mihomo](https://github.com/MetaCubeX/mihomo) 内核，
 > UI 参考 [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) 与 [ClashBox](https://github.com/xiaobaigroup/ClashBox)。
 
-ClashH 是一个用 ArkTS / ArkUI 原生开发的 HarmonyOS 代理客户端：系统 VPN 接管流量、Go 内核负责代理、一套完整的订阅与节点管理界面。深浅色主题、中英文国际化，手机 / 平板 / 2in1 自适应布局。
+ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过系统 VPN 接管流量，由本机 mihomo 内核处理代理。当前版本为 **v0.2.0**，版本记录见 [v0.2.0 更新说明](docs/release-notes/v0.2.0.md)。
 
-## 功能特性
+## 页面与功能
 
-- **原生鸿蒙**：ArkTS + ArkUI 声明式 UI、Stage 模型，使用 `VpnExtensionAbility` 创建 TUN 接管流量
-- **mihomo 内核**：Go 交叉编译为 `libflclash.so`，经 NAPI 嵌入应用，LocalSocket RPC 与 UI 通信
-- **订阅管理**：扫码 / 分享链接 / 文件 / 手动导入，支持启用、更新、重命名、删除
-- **节点与模式**：规则 / 全局 / 直连切换、代理组与节点选择、延迟测试与搜索；规则模式自动补齐国内直连
-- **桌面卡片**：1×2 / 2×2 服务卡片，点击即可连接或断开 VPN，并显示当前订阅、节点与延迟
-- **连接体验**：首页预热与内核保活，连接与重连响应迅速；断开自动恢复
-- **工具集合**：实时连接列表、内核日志、请求记录、Geo 数据资源状态、设置与关于
+| 页面 | 能做什么 |
+| --- | --- |
+| 首页 | 连接与断开；查看当前节点、实时上下行速率、本次连接流量、本机每份配置的当月累计；切换规则 / 全局 / 直连、选择代理组和节点、测延迟 |
+| 配置 | 从订阅地址、节点分享链接、文件或二维码导入；启用、更新、编辑或删除配置 |
+| 工具 | 查看连接详情、请求记录、内核日志和 Geo 资源；调整 DNS、混合端口、外观等高级设置 |
+
+HarmonyOS 7（API 26）在系统支持时使用原生沉浸光感；不支持材质的设备使用原生常规样式。
+
+### 流量统计口径
+
+- **本次连接**与**本月累计**分别显示。当月按设备本地时间在每月 1 日切换；本月用量按配置分别统计，未产生流量的配置为 0。
+- 只统计本机从此版本开始记录的代理流量，不是订阅提供方的配额或跨设备账单。异常退出可能漏掉最后尚未采样的流量。
+- 本版本不显示按应用、出口节点或路由规则拆分的统计。
 
 ## 界面预览
 
+截图中的订阅、配置、节点与流量均为演示数据。
+
 <p align="center">
-  <img src="docs/screenshots/01-home.png" width="45%" alt="首页：连接状态、实时流量与当前节点">
-  <img src="docs/screenshots/02-proxy.png" width="45%" alt="代理：模式切换、节点列表与延迟测试">
+  <img src="docs/screenshots/01-home.png" width="45%" alt="首页：连接、流量和代理操作">
+  <img src="docs/screenshots/03-config.png" width="45%" alt="配置：链接、文件和扫码导入">
 </p>
 <p align="center">
-  <img src="docs/screenshots/03-config.png" width="45%" alt="配置：订阅导入与管理">
-  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：连接、日志、请求记录、资源、设置与关于">
+  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：诊断和高级设置">
+  <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：查看和编辑配置">
 </p>
 
-## 页面说明
+## 从源码运行
 
-应用底部有四个 Tab：
+本项目只发布源码，不提供官网安装入口、应用商店下载或预编译 HAP。需要配有 API 26.0.0 SDK 的 DevEco Studio，以及一台受支持的 ARM64 HarmonyOS 设备；正式测试 VPN 请用真机并完成系统授权。
 
-| Tab | 页面 | 说明 |
-| --- | --- | --- |
-| 首页 | HomePage | 连接开关、实时上下行流量、当前节点；未导入配置时引导导入订阅 |
-| 代理 | ProxyPage | 规则 / 全局 / 直连快捷切换，代理组与节点列表、延迟测试、节点搜索 |
-| 配置 | ConfigurationPage | 订阅列表，扫码 / 链接 / 文件 / 手动添加，启用、更新、删除 |
-| 工具 | MorePage | 连接列表、日志、请求记录、Geo 资源、设置、关于 |
+1. 克隆仓库，按[构建指南](docs/build.md)编译锁定版本的 mihomo 内核。
+2. 在 DevEco Studio 打开项目根目录，同步依赖，按构建指南配置本机签名。
+3. 连接测试设备，选择 `entry` 并点击 **Run**，由 DevEco Studio 安装和启动。
+4. 在「配置」导入配置并启用；回到「首页」选择模式或节点，点「连接」并完成系统 VPN 授权。
 
-## 快速开始
-
-### 运行环境
-
-- HarmonyOS NEXT / HarmonyOS 7，API 26（target / compatible / compile 均为 26）
-- DevEco Studio 5.x（含 HarmonyOS SDK API 26）
-- 真机或 HarmonyOS 模拟器；VPN 功能需要系统 VPN 授权
-
-### 构建
-
-仓库不包含签名材料与预编译内核产物，需本地准备：
-
-1. 用 DevEco Studio 打开项目根目录，同步依赖。
-2. 按 `docs/build.md` 准备 `build-profile.json5`（模板见 `build-profile.example.json5`）并配置签名。
-3. 按 `docs/build.md` 编译 `libflclash.so` 到 `proxy_core/src/main/libs/arm64-v8a/`。
-4. 构建 `entry` 模块，得到可安装的 HAP。
-
-详细的工具链与编译步骤见 [docs/build.md](docs/build.md)。
-
-### 使用
-
-1. 首次打开进入「配置」页，点击「添加」，通过扫码、分享链接、文件或手动方式导入订阅。
-2. 选中订阅后回到「代理」页，选择代理组节点并按需切换规则 / 全局 / 直连模式。
-3. 回到「首页」点击「连接」，在首次弹出的系统对话框中授权 VPN 连接。
-4. 桌面长按空白处添加「ClashH」服务卡片，可直接在桌面查看状态、切换连接。
-
-> 本项目以 GPL-3.0 协议开源，详见 [开源许可](#开源许可)；请遵守所在地区的法律法规。
+请遵守所在地区的法律法规。
 
 ## 技术架构
 
 ```
 +------------------------------------------------------------+
 | entry（UI 模块，ArkTS）                                      |
-|  Index -> HomePage / ProxyPage / ConfigurationPage / MorePage |
+|  Index -> HomePage / ConfigurationPage / MorePage            |
 |       ^                                        |             |
 |       | LocalSocket (RPC)                     | NAPI        |
 +-------|----------------------------------------|-------------+
@@ -97,7 +77,7 @@ ClashH/
 ├── entry/                    # UI 主模块（HAP）
 │   └── src/main/ets/
 │       ├── entryability/     # EntryAbility / ClashVpnAbility / ClashFormAbility
-│       ├── pages/            # 首页 / 代理 / 配置 / 工具及子页面
+│       ├── pages/            # 首页 / 配置 / 工具及子页面
 │       ├── service/          # VPN 控制、会话、卡片状态等
 │       ├── viewmodel/        # 页面数据模型
 │       ├── widget/           # 桌面服务卡片
@@ -141,14 +121,6 @@ ClashH 以 **GNU General Public License v3.0**（SPDX：`GPL-3.0-only`）开源�
 
 因此 MIT、Apache-2.0 等宽松协议不适用于当前代码结构；若希望改用宽松协议，需要先移除并替换 GPL 内核与相关代码。
 
-### 分发与上架
+### 源码与内核版本
 
-通过应用商店、网盘或 GitHub Release 分发 HAP 时，需同时提供对应源码，并确认分发渠道的条款不与 GPL-3.0 冲突。
-
-内核版本固定在 [kernel/upstream.sh](kernel/upstream.sh)（mihomo `Alpha` @ [`f295ba6`](https://github.com/MetaCubeX/mihomo/commit/f295ba6da4928af24f6f4c15f732e728b045db0a)），本项目的修改以补丁形式放在 [kernel/patches/](kernel/patches)。发版时执行：
-
-```bash
-./scripts/package-kernel-source.sh v0.1.0
-```
-
-会在 `dist/` 生成含内核、补丁与 `proxy_core` 封装的源码包，把它和 HAP 上传到**同一个 Release**，即满足 GPL-3.0 的源码提供要求。
+当前版本仅分发源码。内核版本固定在 [kernel/upstream.sh](kernel/upstream.sh)（mihomo `Alpha` @ [`f295ba6`](https://github.com/MetaCubeX/mihomo/commit/f295ba6da4928af24f6f4c15f732e728b045db0a)），本项目的修改以补丁形式放在 [kernel/patches/](kernel/patches)。如需自行分发编译产物，请同时按 GPL-3.0 提供对应源码，详见 [LICENSE](LICENSE) 和[构建指南](docs/build.md)。

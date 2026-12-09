@@ -254,7 +254,7 @@ export class ProfileRepository {
         connectTimeout: 15000,
         readTimeout: 30000,
         usingCache: false,
-        header: { 'User-Agent': 'ClashH/0.1.0' }
+        header: { 'User-Agent': 'ClashH/0.2.0' }
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
         throw new Error('服务器返回 HTTP ' + response.responseCode);
@@ -309,7 +309,9 @@ export class ProfileRepository {
       try {
         await fileIo.mkdir(this.profilesDir, true);
       } catch (error) {
-        throw new Error('创建配置目录失败: ' + (error as Error).message);
+        if (!(await this.exists(this.profilesDir))) {
+          throw new Error('创建配置目录失败: ' + (error as Error).message);
+        }
       }
     }
   }

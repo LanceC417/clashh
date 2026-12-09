@@ -284,6 +284,18 @@ export class ProxyViewModel {
     this.notify();
   }
 
+  /**
+   * 首页默认展开首个相关组、其余保持折叠；已手动展开时不覆盖。
+   * 纯增量方法，不改变既有刷新/测速/切换行为。
+   */
+  ensureDefaultExpanded(): void {
+    if (this.expanded.size > 0 || this.groups.length === 0) {
+      return;
+    }
+    this.expanded.add(this.groups[0].name);
+    this.notify();
+  }
+
   private notify(): void {
     this.onChange?.();
   }

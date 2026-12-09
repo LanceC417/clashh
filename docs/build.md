@@ -1,76 +1,50 @@
-# 构建指南
+# 从源码构建与运行
+
+ClashH 只发布源码。下面的流程由 DevEco Studio 把本机构建的应用直接安装到连接的测试设备；仓库不提供已签名安装包、签名材料或预编译内核。
 
 ## 环境要求
 
-| 组件 | 版本 | 说明 |
-| --- | --- | --- |
-| DevEco Studio | 6.0+ | 含 HarmonyOS NEXT 6.1.0 SDK（API 23） |
-| Node.js | 18+ | DevEco 内置或独立安装 |
-| Go | 1.20+ | 用于自举 go-ohos（go-ohos 需独立安装） |
-| go-ohos | OpenHarmony SIG Go 1.22 | 编译 `openharmony/arm64` 目标 |
+- DevEco Studio，配备 HarmonyOS SDK **26.0.0（API 26）**和 OHOS NDK。工程目标 API 为 26.0.0，最低兼容 API 为 23；沉浸光感还取决于设备是否支持材质。
+- Git 和 Bash，以及 OpenHarmony SIG 的 Go 1.22（`go-ohos`）工具链；当前项目内核构建脚本支持 `openharmony/arm64`。
+- ARM64 HarmonyOS 测试设备。模拟器可检查界面，但不能代替真机上的系统 VPN 授权和连通性测试。
 
-## 第一步：初始化内核源码
+## 1. 克隆并初始化内核源码
 
 ```bash
-cd proxy_core/src/flclash
-./init_core.sh          # 克隆 kernel/upstream.sh 锁定的 mihomo 提交，并应用 kernel/patches/
+git clone https://github.com/LanceC417/ClashH.git
+cd ClashH/proxy_core/src/flclash
+./init_core.sh
 ```
 
-开发调试时也可以 `./init_core.sh local` 链接仓库根的 `mihomo/` 源码（需自行保证已包含补丁）。
-内核版本、补丁与升级步骤见 [kernel/README.md](../kernel/README.md)。
+初始化脚本会检出 [`kernel/upstream.sh`](../kernel/upstream.sh) 锁定的 mihomo 提交并应用 [`kernel/patches/`](../kernel/patches) 下的补丁。开发时也可用 `./init_core.sh local` 链接仓库根的本地 `mihomo/`，但需自行保证该源码包含对应补丁。
 
-## 第二步：交叉编译内核
+## 2. 交叉编译内核
 
-通过环境变量指定工具链路径：
+在 `proxy_core/src/flclash` 中执行（下面是 macOS 的默认 NDK 路径；如不同，请换成自己的路径）：
 
 ```bash
-OHOS_NATIVE_HOME=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native
-GO_OHOS=/path/to/go-ohos/bin/go
+export OHOS_NATIVE_HOME=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native
+export GO_OHOS=/path/to/go-ohos/bin/go
+./build.sh
 ```
 
-然后执行：
+输出为项目根目录下的 `proxy_core/libs/arm64-v8a/libflclash.so`。标准 Go 的 `linux/arm64` 目标不能代替鸿蒙工具链。
+
+## 3. 配置本机签名并运行
+
+1. 从 `ClashH/` 根目录复制模板：`cp build-profile.example.json5 build-profile.json5`。
+2. 用 DevEco Studio 打开根目录，同步工程及依赖。
+3. 在 **File → Project Structure → Signing Configs** 中配置本机调试签名。不要提交本机 `build-profile.json5`、证书或口令。
+4. 连接并启用设备调试，在 DevEco Studio 选中测试设备与 `entry`，点击 **Run**。首次连接代理时，在手机上接受 HarmonyOS 系统 VPN 授权。
+
+如果找不到 `napi/native_api.h`，请核对 OHOS NDK 与 `OHOS_NATIVE_HOME`。如果运行时找不到 `libflclash.so`，请检查上面的产物路径并重新执行 **Run**。
+
+## 自行分发编译产物
+
+分发编译产物时，需按 [GPL-3.0](../LICENSE) 提供完整对应源码，保留 [NOTICE.md](../NOTICE.md)。如需整理内核部分，可从仓库根目录运行：
 
 ```bash
-./build.sh            # arm64（MatePad / 手机）
+./scripts/package-kernel-source.sh v0.2.0
 ```
 
-产物：`proxy_core/libs/arm64-v8a/libflclash.so`
-
-## 第三步：DevEco Studio 构建
-
-1. 用 DevEco Studio 打开项目根目录
-2. File -> Sync and Refresh Project
-3. Build -> Build Hap(s)/APP(s)
-
-### 签名配置
-
-仓库不跟踪本机签名配置：`build-profile.json5` 已被 `.gitignore` 忽略，模板见根目录 `build-profile.example.json5`。
-首次打开项目时，复制模板为 `build-profile.json5`，再在 DevEco Studio 中配置签名
-（File -> Project Structure -> Signing Configs，可自动生成或导入本地证书）。
-签名证书、口令等材料不要提交到仓库。
-
-## 第四步：发布时附带内核源码
-
-GPL-3.0 要求分发 HAP 时提供对应源码。每次发版执行：
-
-```bash
-./scripts/package-kernel-source.sh v0.1.0
-```
-
-生成 `dist/clashh-kernel-src-v0.1.0.tar.gz`（含锁定版本的 mihomo 源码、补丁、`proxy_core` 封装与构建脚本）
-及校验文件，把它和 HAP 上传到**同一个 GitHub Release**。
-
-## 常见问题
-
-### Q: 没有 go-ohos 能否构建？
-
-不能。标准 Go 的 `linux/arm64` 虽然可以生成 `.so`，但不会按 OpenHarmony 的 NAPI 初始化时序导出 ArkTS 接口；必须使用 OpenHarmony SIG 的 go-ohos 工具链。
-
-### Q: 本机没有鸿蒙 NDK 头文件，Go 编译报错？
-
-`napi/native_api.h not found` 是正常的 —— 需要 DevEco Studio 的 OHOS NDK 环境。
-纯逻辑检查可运行 `go build ./...`（排除 ohos/cgo tag）。
-
-### Q: 运行时报 `No such file or directory`？
-
-确认 `proxy_core/libs/arm64-v8a/libflclash.so` 存在，并重新执行无缓存 HAP 构建。
+生成的内核归档包含锁定的上游源码、补丁、封装与构建脚本，不替代 ClashH 应用本身的对应源码。

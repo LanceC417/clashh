@@ -1,3 +1,4 @@
+import { showClashToast } from '../common/ClashPopup';
 // ProxyPage：代理页
 // 功能：模式切换（规则/全局/直连）、代理组列表、节点选择、延迟测试、搜索
 
@@ -101,7 +102,7 @@ export struct ProxyPage {
 
   private toast(message: string): void {
     try {
-      this.getUIContext().getPromptAction().showToast({ message });
+      showClashToast(this.getUIContext(), message);
     } catch (error) {
       console.warn('[ProxyPage] 显示提示失败: ' + (error as Error).message);
     }

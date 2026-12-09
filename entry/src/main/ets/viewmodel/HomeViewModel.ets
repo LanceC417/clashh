@@ -4,7 +4,9 @@
 import { ClashClient, ClashClientState, RpcMethod } from 'proxy_core';
 import { common } from '@kit.AbilityKit';
 import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepository';
+import { TrafficSessionService } from '../service/TrafficSessionService';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
+import { VpnPresence } from '../service/VpnPresence';
 
 /** 首页状态 */
 export interface HomeState {
@@ -12,6 +14,7 @@ export interface HomeState {
   connected: boolean;
   /** 连接中 */
   connecting: boolean;
+  checking?: boolean;
   /** 上行速率（B/s） */
   up: number;
   /** 下行速率（B/s） */
@@ -26,12 +29,6 @@ export interface HomeState {
   currentProfile: string;
   /** 内核版本 */
   version: string;
-}
-
-/** 流量响应（RPC 返回 JSON 解析后） */
-interface TrafficResponse {
-  up: number;
-  down: number;
 }
 
 /** 隧道状态响应 */
@@ -56,9 +53,11 @@ interface ProxyStatus {
 
 export class HomeViewModel {
   private client: ClashClient;
+  private service: TrafficSessionService = TrafficSessionService.getInstance();
   private timer: number = -1;
   private repository: ProfileRepository | null = null;
   private context: common.Context | null = null;
+  private presence: VpnPresence = new VpnPresence();
   private refreshPromise: Promise<void> | null = null;
   private lastState: HomeState = {
     connected: false, connecting: false,
@@ -73,12 +72,13 @@ export class HomeViewModel {
     this.client = ClashClient.getInstance();
   }
 
-  /** 启动轮询 */
+  /** 启动轮询（流量数字唯一来源是共享会话服务，与流量页同源） */
   start(context: common.Context): void {
+    if (this.timer >= 0) return;
     this.context = context;
     this.repository = new ProfileRepository(context);
+    this.service.start(context);
     this.refreshTraffic();
-    if (this.timer >= 0) return;
     this.timer = setInterval(() => {
       this.refreshTraffic();
     }, 1000);
@@ -89,11 +89,12 @@ export class HomeViewModel {
     await this.refreshTraffic();
   }
 
-  /** 停止轮询 */
+  /** 停止轮询（只减会话服务引用计数，不丢会话） */
   stop(): void {
     if (this.timer >= 0) {
       clearInterval(this.timer);
       this.timer = -1;
+      this.service.stop();
     }
   }
 
@@ -112,53 +113,56 @@ export class HomeViewModel {
 
   private async performRefresh(): Promise<void> {
     const currentProfile = await this.currentProfileName();
-    // 以系统 VPN 网卡为准。LocalSocket 连着但系统 TUN 已消失时不能显示“已连接”。
     const systemVpnActive = await isOwnVpnActive();
-    if (systemVpnActive === false) {
-      this.emitDisconnected(currentProfile);
-      return;
-    }
+    let coreRunning: boolean | null = null;
     try {
-      // App 冷启动时客户端单例是断开的，但 VPN 扩展可能仍在运行。
-      if (this.client.getState() !== ClashClientState.Connected && this.context) {
+      // 网卡已经不存在且控制通道尚未连上时，不为仪表刷新反复尝试打开 Socket。
+      if (systemVpnActive !== false && this.client.getState() !== ClashClientState.Connected && this.context) {
         await this.client.connect(this.context);
       }
-      const tunnelRaw = await this.client.request(RpcMethod.QueryTunnelState);
-      const tunnel = JSON.parse(tunnelRaw) as TunnelResponse;
-      if (!tunnel.running) {
-        this.emitDisconnected(currentProfile);
-        return;
+      if (this.client.getState() === ClashClientState.Connected) {
+        const raw = await this.client.request(RpcMethod.QueryTunnelState, ['core-only'], 1800);
+        const tunnel = JSON.parse(raw) as TunnelResponse;
+        coreRunning = typeof tunnel.running === 'boolean' ? tunnel.running : null;
       }
-      // 系统网卡和内核都确认在运行，流量/节点 RPC 失败不能把 VPN 误报为断开。
-      this.emit({
-        connected: true, connecting: false,
-        up: this.lastState.up, down: this.lastState.down,
-        upTotal: this.lastState.upTotal, downTotal: this.lastState.downTotal,
-        currentNode: this.lastState.currentNode, currentProfile,
-        version: this.lastState.version
-      });
-    } catch (e) {
-      console.error('[HomeViewModel] 核对 VPN 状态失败:', (e as Error).message);
-      this.emitDisconnected(currentProfile);
+    } catch (_) {
+      console.warn('[HomeViewModel] VPN 控制通道本轮未响应');
+    }
+    const connected = this.presence.update(systemVpnActive, coreRunning);
+    if (!connected) {
+      this.emitDisconnected(currentProfile, this.presence.isChecking());
+      return;
+    }
+    this.emit({
+      connected: true, connecting: false, checking: this.presence.isChecking(),
+      up: this.lastState.up, down: this.lastState.down,
+      upTotal: this.lastState.upTotal, downTotal: this.lastState.downTotal,
+      currentNode: this.lastState.currentNode, currentProfile,
+      version: this.lastState.version
+    });
+    if (systemVpnActive === false || coreRunning !== true) {
       return;
     }
     try {
-      const trafficRaw = await this.client.request(RpcMethod.QueryTrafficNow);
-      const totalRaw = await this.client.request(RpcMethod.QueryTrafficTotal);
       const versionRaw = await this.client.request(RpcMethod.GetVersion);
       const proxiesRaw = await this.client.request(RpcMethod.QueryProxyGroup);
-      const traffic = JSON.parse(trafficRaw) as TrafficResponse;
-      const total = JSON.parse(totalRaw) as TrafficResponse;
       const version = JSON.parse(versionRaw) as VersionResponse;
       const proxies = JSON.parse(proxiesRaw) as ProxiesResponse;
       const currentNode = this.findCurrentNode(proxies);
+      // 流量数字唯一来源：共享会话服务（会话总量，与流量页同源、同会话、同基线）。
+      // 服务尚未完成首轮刷新时沿用上次值，避免连接瞬间闪零。
+      const session = this.service.currentState();
+      const up: number = session.connected ? session.up : this.lastState.up;
+      const down: number = session.connected ? session.down : this.lastState.down;
+      const upTotal: number = session.connected ? session.sessionUp : this.lastState.upTotal;
+      const downTotal: number = session.connected ? session.sessionDown : this.lastState.downTotal;
       this.emit({
         connected: true,
         connecting: false,
-        up: traffic.up,
-        down: traffic.down,
-        upTotal: total.up,
-        downTotal: total.down,
+        up,
+        down,
+        upTotal,
+        downTotal,
         currentNode,
         currentProfile,
         version: version.version
@@ -168,9 +172,9 @@ export class HomeViewModel {
     }
   }
 
-  private emitDisconnected(currentProfile: string): void {
+  private emitDisconnected(currentProfile: string, checking: boolean): void {
     this.emit({
-      connected: false, connecting: false,
+      connected: false, connecting: false, checking,
       up: 0, down: 0, upTotal: 0, downTotal: 0,
       currentNode: '', currentProfile, version: ''
     });

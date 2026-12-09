@@ -288,21 +288,20 @@ export default class EntryAbility extends UIAbility {
   }
 
   /**
-   * 保留系统状态信息，同时让状态栏、页面和底部手势区使用同一套主题背景。
-   * 不启用全屏布局，避免标题、Dock 与挖孔/手势安全区发生重叠。
+   * 让 ArkUI 页面背景和滚动内容延伸到透明系统栏下方。
+   * 保留默认安全区布局，标题、按钮和浮动 Dock 不进入挖孔/手势区。
    */
   private updateSystemBarAppearance(colorMode?: ConfigurationConstant.ColorMode): void {
     if (!this.mainWindow) {
       return;
     }
     const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    const backgroundColor = isDark ? '#FF000000' : '#FFF1F3F5';
     const contentColor = isDark ? '#FFFFFFFF' : '#FF1A1A1A';
     this.mainWindow.setWindowSystemBarProperties({
-      statusBarColor: backgroundColor,
+      statusBarColor: '#00000000',
       statusBarContentColor: contentColor,
       isStatusBarLightIcon: isDark,
-      navigationBarColor: backgroundColor,
+      navigationBarColor: '#00000000',
       navigationBarContentColor: contentColor,
       isNavigationBarLightIcon: isDark,
       enableStatusBarAnimation: false,

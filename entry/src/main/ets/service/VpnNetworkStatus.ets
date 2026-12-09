@@ -9,17 +9,24 @@ import { DEFAULT_TUN_IP } from 'proxy_core';
 export async function isOwnVpnActive(): Promise<boolean | null> {
   try {
     const nets: connection.NetHandle[] = await connection.getAllNets();
+    let incomplete = false;
     for (const net of nets) {
-      const capabilities = await connection.getNetCapabilities(net);
-      if (!capabilities.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) {
-        continue;
-      }
-      const properties = await connection.getConnectionProperties(net);
-      if (properties.linkAddresses.some(address => address.address.address === DEFAULT_TUN_IP)) {
-        return true;
+      try {
+        const capabilities = await connection.getNetCapabilities(net);
+        if (!capabilities.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) {
+          continue;
+        }
+        const properties = await connection.getConnectionProperties(net);
+        if (properties.linkAddresses.some(address => address.address.address === DEFAULT_TUN_IP)) {
+          return true;
+        }
+      } catch (_) {
+        // 网络列表取得后，某一条 Wi-Fi / 蜂窝网络可能已消失。
+        // 继续寻找本应用的 VPN；全部找不到但有网络查不到时，不能断言离线。
+        incomplete = true;
       }
     }
-    return false;
+    return incomplete ? null : false;
   } catch (error) {
     console.warn('[VpnNetworkStatus] 查询系统 VPN 状态失败: ' + (error as Error).message);
     return null;

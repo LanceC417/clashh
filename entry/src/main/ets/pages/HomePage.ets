@@ -1,8 +1,12 @@
+import { showClashToast } from '../common/ClashPopup';
 // HomePage：首页（仪表盘）
-// 布局：问候 -> 连接控制 -> 流量 -> 当前节点
+// 品牌与连接 → 流量总览（实时与本月）→ 代理模式与节点。
 
 import { HomeViewModel, HomeState } from '../viewmodel/HomeViewModel';
-import { BreakpointFunction2D, isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
+import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
+import { BreakpointFunction2D } from '../common/breakpoint/BreakPointSystem2D';
+import { HomeProxySection } from '../components/HomeProxySection';
+import { ProfileMonthlyTrafficSection } from '../components/ProfileMonthlyTrafficCard';
 import { common } from '@kit.AbilityKit';
 import { backgroundKeeper } from '../service/BackgroundKeeper';
 import { recoverVpnIfNeeded } from '../service/VpnRecovery';
@@ -10,6 +14,7 @@ import { VpnControlService } from '../service/VpnControlService';
 import { refreshAllCards } from '../service/CardStateStore';
 import { warmUpCore } from '../service/CoreSession';
 import { ProfileRepository } from '../service/ProfileRepository';
+import { SessionTrafficState, TrafficSessionService } from '../service/TrafficSessionService';
 
 // 首页内容宽度：窄屏满宽，宽屏居中限宽
 const PageWidth = BreakpointFunction2D<string>({
@@ -29,6 +34,17 @@ export struct HomePage {
   @StorageLink('ClashH.appForeground') @Watch('onAppForegroundChanged') appForeground: boolean = true;
   @StorageLink('ClashH.networkLossEpoch') @Watch('onNetworkLoss') networkLossEpoch: number = 0;
   @Prop @Watch('onActiveChanged') active: boolean = true;
+  @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
+  private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
+  @Prop dockClearance: number = 0;
+  /** 跳配置页（无配置 CTA / 订阅行用），由 Index 传入并切换 Tab。 */
+  private onGoConfig: () => void = () => {};
+
+  private readonly trafficService: TrafficSessionService = TrafficSessionService.getInstance();
+  @State private traffic: SessionTrafficState = this.trafficService.currentState();
+  private readonly receiveTraffic: (value: SessionTrafficState) => void = (value: SessionTrafficState): void => {
+    this.traffic = value;
+  };
 
   private vm: HomeViewModel = new HomeViewModel();
   private recovering: boolean = false;
@@ -41,6 +57,7 @@ export struct HomePage {
   };
 
   aboutToAppear(): void {
+    this.trafficService.subscribe(this.receiveTraffic);
     this.vm.onStateChange = (s: HomeState) => {
       this.state = {
         connected: s.connected, connecting: this.state.connecting,
@@ -105,6 +122,7 @@ export struct HomePage {
   }
 
   aboutToDisappear(): void {
+    this.trafficService.unsubscribe(this.receiveTraffic);
     this.vm.stop();
   }
 
@@ -206,7 +224,7 @@ export struct HomePage {
   private updateConnecting(connecting: boolean): void {
     this.state = {
       connected: this.state.connected,
-      connecting,
+      connecting, checking: this.state.checking,
       up: this.state.up,
       down: this.state.down,
       upTotal: this.state.upTotal,
@@ -219,7 +237,7 @@ export struct HomePage {
 
   private toast(message: string): void {
     try {
-      this.getUIContext().getPromptAction().showToast({ message });
+      showClashToast(this.getUIContext(), message);
     } catch (error) {
       console.warn('[HomePage] 显示提示失败: ' + (error as Error).message);
     }
@@ -240,57 +258,64 @@ export struct HomePage {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 12 }) {
-        // 顶栏问候 + 头像（单次）
-        Row() {
-          Column({ space: 4 }) {
-            Text($r('app.string.home_greeting')).fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-            Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13).fontColor($r('app.color.text_tertiary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Image($r('app.media.box_cat_round')).width(44).height(44).borderRadius(22)
-        }.width('100%').alignItems(VerticalAlign.Center)
-
-        // 连接控制卡片（按钮 + 状态）
-        Row() {
-          Column({ space: 4 }) {
-            Text(this.state.connected ? (this.state.currentNode || '已连接') :
-              (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.state.connected ? '已连接' : '未连接').fontSize(11).fontColor($r('app.color.text_tertiary'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-          Button(this.state.connecting ? $r('app.string.home_connecting') :
-            (this.state.connected ? $r('app.string.home_disconnect') : $r('app.string.home_connect')))
-            .type(ButtonType.Capsule).height(36).fontSize(14).fontWeight(FontWeight.Medium)
-            .backgroundColor(this.state.connected ? $r('app.color.error') : $r('app.color.brand'))
-            .fontColor(Color.White).padding({ left: 20, right: 20 })
-            .enabled(!this.state.connecting)
-            .onClick(() => this.onToggleConnect())
-        }
-        .padding(16).width('100%').borderRadius(16)
-        .backgroundColor($r('app.color.container_background'))
-        .alignItems(VerticalAlign.Center)
-
-        // 阔直板手机优先使用横向信息带；普通手机保持更易读的纵向卡片。
-        if (isWidePhoneBreakpoint(this.widthBp)) {
-          Row({ space: 12 }) {
-            this.TrafficCard()
-            this.CurrentNodeCard(true)
+    Stack({ alignContent: Alignment.Top }) {
+      Scroll() {
+        Column({ space: 12 }) {
+          // 品牌与当前配置。
+          Row() {
+            Column({ space: 4 }) {
+              Text('ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+              Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13).fontColor($r('app.color.text_tertiary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            Image($r('app.media.box_cat_round')).width(44).height(44).borderRadius(22)
           }.width('100%').alignItems(VerticalAlign.Center)
-        } else {
-          this.TrafficCard()
-          this.CurrentNodeCard(false)
-        }
 
-        // 版本信息
-        Text(this.state.version || '--')
-          .fontSize(11).fontColor($r('app.color.text_tertiary')).width('100%').textAlign(TextAlign.Center)
+          // 连接控制卡片（按钮 + 状态）
+          Row() {
+            Column({ space: 4 }) {
+              Text(this.state.connected ? (this.state.currentNode || '已连接') :
+                (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.state.checking ? $r('app.string.home_checking') : (this.state.connected ? '已连接' : '未连接')).fontSize(11).fontColor($r('app.color.text_tertiary'))
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+            Button(this.state.connecting ? $r('app.string.home_connecting') :
+              (this.state.connected ? $r('app.string.home_disconnect') : $r('app.string.home_connect')))
+              .type(ButtonType.Capsule).height(36).fontSize(14).fontWeight(FontWeight.Medium)
+              .backgroundColor(this.state.connected ? $r('app.color.error') : $r('app.color.brand'))
+              .fontColor(Color.White).padding({ left: 20, right: 20 })
+              .enabled(!this.state.connecting)
+              .onClick(() => this.onToggleConnect())
+          }
+          .padding(16).width('100%').borderRadius(16)
+          .backgroundColor($r('app.color.container_background'))
+          .alignItems(VerticalAlign.Center)
+
+          this.TrafficCard()
+
+          HomeProxySection({
+            active: this.active && this.appForeground,
+            currentProfile: this.state.currentProfile,
+            onGoConfig: () => this.onGoConfig()
+          })
+
+          // 版本信息
+          Text(this.state.version || '--')
+            .fontSize(11).fontColor($r('app.color.text_tertiary')).width('100%').textAlign(TextAlign.Center)
+          Blank().height(this.dockClearance + this.scrollInsets.bottom).width('100%').accessibilityLevel('no')
+        }
+        .padding({ left: 16, right: 16, top: 16 + this.scrollInsets.top })
+        .width(PageWidth(this.widthBp, this.heightBp))
+        .constraintSize({ maxWidth: 840 })
       }
-      .padding(16)
-      .width(PageWidth(this.widthBp, this.heightBp))
-      .constraintSize({ maxWidth: 840 })
+      .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
+      .backgroundColor($r('app.color.background'))
+      // 扩展滚动视口本身，而非仅扩展背景绘制。首尾留白属于可滚动内容。
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      .align(Alignment.Top).scrollBar(BarState.Off)
+      .clipContent(ContentClipMode.BOUNDARY)
+      .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
     }
-    .width('100%').height('100%').backgroundColor($r('app.color.background'))
-    .align(Alignment.Top).scrollBar(BarState.Off)
+    .width('100%').height('100%')
+    .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureSafe(area); })
   }
 
   @Builder
@@ -298,19 +323,19 @@ export struct HomePage {
     Column({ space: 10 }) {
       Row({ space: 4 }) {
         Text($r('app.string.home_traffic'))
-          .fontSize(14).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
         // 资源对象不能直接和字符串拼接（会变成 [object Object]），标题与数值分开渲染。
-        Text($r('app.string.home_total'))
+        Text($r('app.string.home_session_total'))
           .fontSize(11).fontColor($r('app.color.text_tertiary'))
           .maxLines(1)
-        Text(this.formatBytes(this.state.upTotal + this.state.downTotal))
+        Text(this.formatBytes(this.state.connected && this.traffic.connected ? this.traffic.sessionUp + this.traffic.sessionDown : 0))
           .fontSize(11).fontColor($r('app.color.text_tertiary'))
           .maxLines(1)
       }.width('100%').alignItems(VerticalAlign.Center)
       Row() {
         Column({ space: 4 }) {
-          Text(this.formatSpeed(this.state.up))
-            .fontSize(isWidePhoneBreakpoint(this.widthBp) ? 17 : 20)
+          Text(this.formatSpeed(this.state.connected ? this.traffic.up : 0))
+            .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.speed_up_icon'))
             .maxLines(1)
@@ -318,8 +343,8 @@ export struct HomePage {
             .fontSize(11).fontColor($r('app.color.text_tertiary'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Column({ space: 4 }) {
-          Text(this.formatSpeed(this.state.down))
-            .fontSize(isWidePhoneBreakpoint(this.widthBp) ? 17 : 20)
+          Text(this.formatSpeed(this.state.connected ? this.traffic.down : 0))
+            .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.speed_down_icon'))
             .maxLines(1)
@@ -327,43 +352,17 @@ export struct HomePage {
             .fontSize(11).fontColor($r('app.color.text_tertiary'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%')
+      Divider().color($r('app.color.divider')).strokeWidth(1).margin({ top: 4, bottom: 4 })
+      ProfileMonthlyTrafficSection({
+        active: this.active && this.appForeground,
+        month: this.traffic.trafficMonth,
+        monthly: this.traffic.monthlyTraffic
+      })
     }
     .padding(16)
-    .width(isWidePhoneBreakpoint(this.widthBp) ? undefined : '100%')
-    .layoutWeight(isWidePhoneBreakpoint(this.widthBp) ? 3 : 0)
+    .width('100%')
     .backgroundColor($r('app.color.container_background'))
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  private CurrentNodeCard(compact: boolean) {
-    if (compact) {
-      Column({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.wifi_router_fill'))
-          .fontSize(22).fontColor([$r('app.color.brand')])
-        Text($r('app.string.home_current_node'))
-          .fontSize(12).fontWeight(FontWeight.Medium)
-        Text(this.state.currentNode || '--')
-          .fontSize(12).fontColor($r('app.color.text_secondary'))
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .padding(14)
-      .layoutWeight(2)
-      .justifyContent(FlexAlign.Center)
-      .backgroundColor($r('app.color.container_background'))
-      .borderRadius(16)
-    } else {
-      Row() {
-        Text($r('app.string.home_current_node'))
-          .fontSize(14).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Text(this.state.currentNode || '--')
-          .fontSize(13).fontColor($r('app.color.text_secondary'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .padding(16).width('100%')
-      .backgroundColor($r('app.color.container_background')).borderRadius(16)
-      .alignItems(VerticalAlign.Center)
-    }
   }
 }

@@ -1,7 +1,10 @@
+import { showClashToast, showClashDialog } from '../common/ClashPopup';
 // ConfigurationPage：配置页
 // 功能：订阅列表、扫码/链接/文件导入、新建、启用/更新/删除
 
+import { immersiveDestinationTitle, observeDestinationVisibility } from '../common/ImmersiveDestinationTitle';
 import { ClashClient, Profile, ProfileType } from 'proxy_core';
+import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
@@ -10,28 +13,42 @@ import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepositor
 import { isHttpSubscription, normalizeProfileInput } from '../service/ProfileInput';
 import { isShareLinkPayload } from '../service/ShareLinkParser';
 import { ensureCoreProfile } from '../service/CoreSession';
+import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
 
 
+// Mini 原生栏覆盖列表；首项为标题栏留位。
+const CONFIG_TITLE_HEIGHT: number = 56;
+
 @Component
 export struct ConfigurationPage {
+  private configurationTitle: NavigationTitleOptions = this.makeConfigurationTitle();
+  private readonly fileImportIcon: SymbolGlyphModifier =
+    new SymbolGlyphModifier($r('sys.symbol.doc_text_badge_arrow_up'));
+  private readonly qrImportIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.qrcode'));
+  private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
   @StorageLink('currentWidthBreakpoint') widthBp: number = 1;
   @Prop @Watch('onActiveChanged') active: boolean = false;
+  @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
+  private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
+  @Prop dockClearance: number = 0;
   private client: ClashClient = ClashClient.getInstance();
   private pathStack: NavPathStack = new NavPathStack();
+  private onDestinationVisibilityChanged: (visible: boolean) => void = () => {};
   @State profiles: Profile[] = [];
   @State currentUid: string = '';
   @State urlInput: string = '';
-  @State showImport: boolean = false;
   @State loading: boolean = false;
   @State editingUid: string = '';
   @State editingName: string = '';
   @State editingUrl: string = '';
   @State editingDesc: string = '';
   @State savingMetadata: boolean = false;
+  @State loadError: string = '';
   private repository: ProfileRepository | null = null;
 
   aboutToAppear(): void {
+    observeDestinationVisibility(this.pathStack, this.onDestinationVisibilityChanged);
     this.refresh();
   }
 
@@ -46,9 +63,20 @@ export struct ConfigurationPage {
       const data: ProfileStoreData = await this.getRepository().list();
       this.profiles = data.profiles;
       this.currentUid = data.current;
+      this.loadError = '';
     } catch (e) {
+      // 只记录错误类型，不记录订阅地址等私密端点。
       console.error('[ConfigurationPage] 读取配置失败: ' + (e as Error).message);
+      this.loadError = (e as Error).message;
     }
+  }
+
+  // 当前选中的订阅置顶，其余保持原有顺序。配置页只负责“切换订阅”，
+  // 节点切换归首页/代理页（ProxyViewModel.ChangeProxy），两者分工明确、互不交叉。
+  sortedProfiles(): Profile[] {
+    const current = this.profiles.find((p: Profile) => p.uid === this.currentUid);
+    const rest = this.profiles.filter((p: Profile) => p.uid !== this.currentUid);
+    return current !== undefined ? [current, ...rest] : rest;
   }
 
   /** 解析扫描结果：兼容订阅地址与 ss/vmess/vless/trojan/hysteria/tuic 分享链接 */
@@ -80,7 +108,6 @@ export struct ConfigurationPage {
         const url = this.parseScanResult(result.originalValue);
         if (url) {
           this.urlInput = url;
-          this.showImport = true;
           this.toast('已识别，点击“导入”完成添加');
         } else {
           this.toast('未识别到有效的订阅或节点链接');
@@ -114,7 +141,6 @@ export struct ConfigurationPage {
         : await repository.importFromShareLinks(value);
       await this.activateProfile(profile.uid, '已导入并启用: ' + profile.name);
       this.urlInput = '';
-      this.showImport = false;
       await this.refresh();
     } catch (e) {
       this.toast('导入失败: ' + (e as Error).message);
@@ -232,7 +258,7 @@ export struct ConfigurationPage {
   confirm(message: string): Promise<boolean> {
     return new Promise((resolve) => {
       try {
-        this.getUIContext().getPromptAction().showDialog({
+        showClashDialog(this.getUIContext(), {
           title: message,
           buttons: [
             { text: '取消', color: '#666666' },
@@ -256,7 +282,7 @@ export struct ConfigurationPage {
 
   private toast(message: string): void {
     try {
-      this.getUIContext().getPromptAction().showToast({ message });
+      showClashToast(this.getUIContext(), message);
     } catch (error) {
       console.warn('[ConfigurationPage] 显示提示失败: ' + (error as Error).message);
     }
@@ -276,12 +302,26 @@ export struct ConfigurationPage {
     return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
   }
 
+  private makeConfigurationTitle(): NavigationTitleOptions {
+    const options: NavigationTitleOptions = immersiveDestinationTitle();
+    options.barStyle = BarStyle.STACK;
+    options.backgroundColor = Color.Transparent;
+    return options;
+  }
+
   build() {
     Navigation(this.pathStack) {
       this.ProfileRoot()
     }
     .mode(NavigationMode.Stack)
-    .hideTitleBar(true)
+    .title($r('app.string.tab_config'), this.configurationTitle)
+    .titleMode(NavigationTitleMode.Mini)
+    .hideBackButton(true)
+    .hideToolBar(true)
+    .menus([
+      { value: '从文件导入', symbolIcon: this.fileImportIcon, action: () => { this.importFromFile(); } },
+      { value: '扫描二维码', symbolIcon: this.qrImportIcon, action: () => { this.scanQR(); } }
+    ])
     .navDestination(this.ProfileDestination)
     .width('100%')
     .height('100%')
@@ -290,67 +330,69 @@ export struct ConfigurationPage {
 
   @Builder
   private ProfileRoot() {
-    Column({ space: 0 }) {
-      Row({ space: 8 }) {
-        Text($r('app.string.tab_config'))
-          .fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
-        Button('添加')
-          .height(30).fontSize(13).type(ButtonType.Capsule)
-          .onClick(() => { this.showImport = !this.showImport; })
-      }
-      .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-        right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12 })
-      .width('100%').alignItems(VerticalAlign.Center).height(48)
-
-      if (this.showImport) {
-        Column({ space: 8 }) {
-          // URL 输入 + 扫码 + 导入
-          Row({ space: 8 }) {
-            TextInput({ placeholder: '订阅地址或节点分享链接', text: this.urlInput })
-              .layoutWeight(1).height(36).fontSize(13)
-              .onChange((v: string) => { this.urlInput = v; })
-            Button('扫码')
-              .height(36).width(72).fontSize(13).type(ButtonType.Capsule)
-              .onClick(() => this.scanQR())
-            Button('导入')
-              .height(36).fontSize(13).type(ButtonType.Capsule)
-              .enabled(!this.loading)
-              .onClick(() => this.importFromUrl())
+    Stack({ alignContent: Alignment.Top }) {
+      List({ space: 10 }) {
+        ListItem() {
+          Column({ space: 0 }) {
+            Row({ space: 8 }) {
+              TextInput({ placeholder: '订阅地址或节点分享链接', text: this.urlInput })
+                .layoutWeight(1).height(44).fontSize(14)
+                .type(InputType.Normal)
+                .accessibilityText('订阅地址或节点分享链接')
+                .onChange((v: string) => { this.urlInput = v; })
+              Button('导入')
+                .height(44).fontSize(14).type(ButtonType.Capsule)
+                .enabled(!this.loading)
+                .onClick(() => this.importFromUrl())
+            }
+            .padding({ top: 8, bottom: 4 })
+            .width('100%').constraintSize({ maxWidth: 720 })
           }
-          // 文件导入
-          Button('从文件导入')
-            .height(36).fontSize(13).type(ButtonType.Capsule)
-            .backgroundColor($r('app.color.button_container_background'))
-            .fontColor($r('app.color.text_primary'))
-            .onClick(() => this.importFromFile())
+          .width('100%').alignItems(HorizontalAlign.Center)
+          .padding({ top: this.scrollInsets.top + CONFIG_TITLE_HEIGHT })
         }
-        .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-          right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-          top: 12, bottom: 12 })
-        .width('100%')
-      }
-
-      if (this.profiles.length === 0) {
-        Column() {
-          Text($r('app.string.config_empty')).fontSize(13).fontColor($r('app.color.text_tertiary'))
-        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
-      } else {
-        List({ space: 10 }) {
-          ForEach(this.profiles, (p: Profile) => {
+        if (this.loadError.length > 0 && this.profiles.length === 0) {
+          ListItem() {
+          Column({ space: 12 }) {
+            Text('配置加载失败').fontSize(14).fontColor($r('app.color.error'))
+            Text(this.loadError).fontSize(12).fontColor($r('app.color.text_tertiary'))
+            Button($r('app.string.config_retry'))
+              .height(36).fontSize(13).type(ButtonType.Capsule)
+              .onClick(() => this.refresh())
+          }.width('100%').constraintSize({ minHeight: 160 }).justifyContent(FlexAlign.Center)
+          }
+        } else if (this.profiles.length === 0) {
+          ListItem() {
+          Column() {
+            Text($r('app.string.config_empty')).fontSize(13).fontColor($r('app.color.text_tertiary'))
+          }.width('100%').constraintSize({ minHeight: 160 }).justifyContent(FlexAlign.Center)
+          }
+        } else {
+          ForEach(this.sortedProfiles(), (p: Profile) => {
             ListItem() {
               this.ProfileCard(p)
-            }
+            }.width('100%').constraintSize({ maxWidth: 720 })
           // key 必须带上会被修改的字段：只写 uid 时，改名后 key 不变，
           // ForEach 会复用旧节点，列表和详情页都会停留在旧名称。
           }, (p: Profile) => `${p.uid}:${p.name}:${p.desc ?? ''}:${p.url ?? ''}:${p.updated}`)
         }
-        .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-          right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-          top: 12, bottom: 104 })
-        .constraintSize({ maxWidth: 720 })
-        .layoutWeight(1).scrollBar(BarState.Off)
+        ListItem() {
+          Column() {}
+            .height(this.dockClearance + this.scrollInsets.bottom)
+            .width('100%')
+        }.accessibilityLevel('no')
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.background'))
+      .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
+      .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
+        right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12 })
+      .alignListItem(ListItemAlign.Center)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      .clipContent(ContentClipMode.BOUNDARY)
+      .scrollBar(BarState.Off)
+      .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
+    }
+    .width('100%').height('100%').backgroundColor($r('app.color.background'))
+    .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureSafe(area); })
   }
 
   @Builder
@@ -436,7 +478,7 @@ export struct ConfigurationPage {
               .backgroundColor($r('app.color.error'))
               .onClick(() => this.deleteEditingProfile())
           }
-          .padding({ left: 12, right: 12, top: 12, bottom: 112 })
+          .padding({ left: 12, right: 12, top: 12, bottom: 24 })
           .width('100%')
           .constraintSize({ maxWidth: 720 })
         }
@@ -445,7 +487,8 @@ export struct ConfigurationPage {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
       }
-      .title('配置详情')
+      .title('配置详情', this.destinationTitle)
+      .hideBackButton(false)
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.background'))

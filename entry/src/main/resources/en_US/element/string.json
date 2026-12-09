@@ -1,6 +1,34 @@
 {
   "string": [
     {
+      "name": "profile_monthly_title",
+      "value": "Traffic statistics"
+    },
+    {
+      "name": "profile_monthly_loading",
+      "value": "Loading this month’s traffic…"
+    },
+    {
+      "name": "profile_monthly_empty",
+      "value": "No configurations"
+    },
+    {
+      "name": "profile_monthly_reset",
+      "value": "Resets at 00:00 local time on the first of each month"
+    },
+    {
+      "name": "traffic_page_title",
+      "value": "Traffic"
+    },
+    {
+      "name": "traffic_session_total",
+      "value": "Session traffic total"
+    },
+    {
+      "name": "traffic_connect_hint",
+      "value": "Connect to see traffic for this session"
+    },
+    {
       "name": "module_desc",
       "value": "ClashH main module"
     },
@@ -37,6 +65,10 @@
       "value": "Disconnect"
     },
     {
+      "name": "home_checking",
+      "value": "Checking connection"
+    },
+    {
       "name": "home_connecting",
       "value": "Connecting…"
     },
@@ -55,6 +87,10 @@
     {
       "name": "home_total",
       "value": "Total"
+    },
+    {
+      "name": "home_session_total",
+      "value": "Session total"
     },
     {
       "name": "home_current_node",
@@ -139,6 +175,86 @@
     {
       "name": "card_no_nodes",
       "value": "No nodes · tap to open app"
+    },
+    {
+      "name": "home_proxy_title",
+      "value": "Proxies"
+    },
+    {
+      "name": "home_profile",
+      "value": "Current profile"
+    },
+    {
+      "name": "home_mode_hint_rule",
+      "value": "Rule mode: per-group selection below, not the global exit"
+    },
+    {
+      "name": "home_mode_hint_global",
+      "value": "Global mode: global exit node below"
+    },
+    {
+      "name": "home_mode_hint_direct",
+      "value": "Direct mode: traffic bypasses proxies"
+    },
+    {
+      "name": "home_delay_timeout",
+      "value": "Timeout"
+    },
+    {
+      "name": "home_delay_stale",
+      "value": "·stale"
+    },
+    {
+      "name": "home_go_config",
+      "value": "Import in Profiles"
+    },
+    {
+      "name": "home_proxy_empty",
+      "value": "No proxy groups in this profile"
+    },
+    {
+      "name": "home_proxy_retry",
+      "value": "Reload"
+    },
+    {
+      "name": "config_current_source",
+      "value": "Current source"
+    },
+    {
+      "name": "config_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "diag_section_title",
+      "value": "Network diagnostics"
+    },
+    {
+      "name": "diag_run_checks",
+      "value": "Run checks"
+    },
+    {
+      "name": "diag_copy_report",
+      "value": "Copy sanitized report"
+    },
+    {
+      "name": "diag_copy_ok",
+      "value": "Sanitized report copied"
+    },
+    {
+      "name": "logs_mask_toggle",
+      "value": "Masked"
+    },
+    {
+      "name": "settings_group_general",
+      "value": "General"
+    },
+    {
+      "name": "settings_group_advanced",
+      "value": "Advanced"
+    },
+    {
+      "name": "settings_group_about",
+      "value": "About"
     }
   ]
 }

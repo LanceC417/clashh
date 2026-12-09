@@ -1,9 +1,14 @@
+import vpnPresenceTests from './VpnPresence.test';
+import monthlyTrafficTests from './MonthlyTraffic.test';
 import { describe, it, expect } from '@ohos/hypium';
 import { isHttpSubscription, normalizeProfileInput } from '../main/ets/service/ProfileInput';
 import { applyDomesticDirectRules } from '../main/ets/service/DomesticDirectRules';
 import { convertShareLinks } from '../main/ets/service/ShareLinkParser';
+import { maskHost, maskSubscriptionUrl, sanitizeLogPayload } from '../main/ets/service/DiagSanitize';
 
 export default function profileInputTest() {
+  monthlyTrafficTests();
+  vpnPresenceTests();
   describe('ProfileInput', () => {
     it('trimsScannedSubscription', 0, () => {
       expect(normalizeProfileInput('  https://example.com/sub  ')).assertEqual('https://example.com/sub');
@@ -39,6 +44,28 @@ export default function profileInputTest() {
         'trojan://secret@us1.example.com:443?allowInsecure=1&peer=update.microsoft.com&type=tcp#美国 01');
       expect(result.yaml.indexOf('"sni":"update.microsoft.com"') >= 0).assertTrue();
       expect(result.yaml.indexOf('"skip-cert-verify":true') >= 0).assertTrue();
+    });
+  });
+
+  describe('DiagSanitize', () => {
+    it('masksSubscriptionHostAndDropsToken', 0, () => {
+      expect(maskSubscriptionUrl('https://sub.example.com/path?token=secret')).assertEqual('https://s***.com');
+    });
+
+    it('masksCredentialsAndIpv4Url', 0, () => {
+      expect(maskSubscriptionUrl('https://user:pass@sub.example.com:8443/sub')).assertEqual('https://s***.com:8443');
+      expect(maskSubscriptionUrl('http://203.0.113.5:8080/x')).assertEqual('http://[ipv4]:8080');
+    });
+
+    it('masksBareHosts', 0, () => {
+      expect(maskHost('hk1.example.com')).assertEqual('h***.com');
+      expect(maskHost('198.51.100.7')).assertEqual('[ipv4]');
+      expect(maskHost('')).assertEqual('--');
+    });
+
+    it('sanitizesLogPayloadButKeepsTime', 0, () => {
+      const out = sanitizeLogPayload('12:34:56 dial 203.0.113.5 https://sub.example.com/x');
+      expect(out).assertEqual('12:34:56 dial [ipv4] [url]');
     });
   });
 

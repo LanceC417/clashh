@@ -1,6 +1,34 @@
 {
   "string": [
     {
+      "name": "profile_monthly_title",
+      "value": "流量统计"
+    },
+    {
+      "name": "profile_monthly_loading",
+      "value": "正在读取本月流量…"
+    },
+    {
+      "name": "profile_monthly_empty",
+      "value": "暂无配置"
+    },
+    {
+      "name": "profile_monthly_reset",
+      "value": "每月 1 日 00:00 按设备本地时间更新"
+    },
+    {
+      "name": "traffic_page_title",
+      "value": "流量"
+    },
+    {
+      "name": "traffic_session_total",
+      "value": "本次连接总流量"
+    },
+    {
+      "name": "traffic_connect_hint",
+      "value": "连接后查看本次会话流量"
+    },
+    {
       "name": "module_desc",
       "value": "ClashH 主模块"
     },
@@ -37,6 +65,10 @@
       "value": "断开"
     },
     {
+      "name": "home_checking",
+      "value": "状态核对中"
+    },
+    {
       "name": "home_connecting",
       "value": "连接中…"
     },
@@ -55,6 +87,10 @@
     {
       "name": "home_total",
       "value": "总流量"
+    },
+    {
+      "name": "home_session_total",
+      "value": "本次连接总量"
     },
     {
       "name": "home_current_node",
@@ -87,6 +123,46 @@
     {
       "name": "config_empty",
       "value": "暂无配置"
+    },
+    {
+      "name": "config_current_source",
+      "value": "当前来源"
+    },
+    {
+      "name": "config_retry",
+      "value": "重试"
+    },
+    {
+      "name": "diag_section_title",
+      "value": "网络诊断"
+    },
+    {
+      "name": "diag_run_checks",
+      "value": "运行检查"
+    },
+    {
+      "name": "diag_copy_report",
+      "value": "复制脱敏诊断"
+    },
+    {
+      "name": "diag_copy_ok",
+      "value": "诊断信息已复制（已脱敏）"
+    },
+    {
+      "name": "logs_mask_toggle",
+      "value": "脱敏显示"
+    },
+    {
+      "name": "settings_group_general",
+      "value": "通用"
+    },
+    {
+      "name": "settings_group_advanced",
+      "value": "高级设置"
+    },
+    {
+      "name": "settings_group_about",
+      "value": "关于"
     },
     {
       "name": "perm_camera_reason",
@@ -139,6 +215,46 @@
     {
       "name": "card_no_nodes",
       "value": "暂无节点 · 点此进入应用"
+    },
+    {
+      "name": "home_proxy_title",
+      "value": "代理选择"
+    },
+    {
+      "name": "home_profile",
+      "value": "当前订阅"
+    },
+    {
+      "name": "home_mode_hint_rule",
+      "value": "规则模式：以下为各分组的选中节点，非全局出口"
+    },
+    {
+      "name": "home_mode_hint_global",
+      "value": "全局模式：以下为全局出口节点"
+    },
+    {
+      "name": "home_mode_hint_direct",
+      "value": "直连模式：流量不经过代理"
+    },
+    {
+      "name": "home_delay_timeout",
+      "value": "超时"
+    },
+    {
+      "name": "home_delay_stale",
+      "value": "·旧"
+    },
+    {
+      "name": "home_go_config",
+      "value": "去配置页导入"
+    },
+    {
+      "name": "home_proxy_empty",
+      "value": "当前配置中没有代理组"
+    },
+    {
+      "name": "home_proxy_retry",
+      "value": "重新加载"
     }
   ]
 }

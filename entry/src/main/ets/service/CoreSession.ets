@@ -75,6 +75,10 @@ async function connectCore(client: ClashClient, context: common.UIAbilityContext
  * 只做 Load 不调 StartClash，因此不会创建 TUN、不会弹 VPN 授权框，
  * 与代理页进入时的预热是同一条路径。
  */
+/** 预热阶段拉起扩展的上界：系统 VPN 授权框无响应时不能让预热永远挂起。
+ * 超时只结束“等待”，扩展稍后若自行就绪，后续连接仍可复用（幂等）。 */
+const WARMUP_START_TIMEOUT_MS = 10000;
+
 let warmUpPromise: Promise<void> | null = null;
 
 /** 等待正在进行的预热结束（没有预热或已结束时立即返回）。 */
@@ -100,8 +104,17 @@ export function warmUpCore(context: common.UIAbilityContext, profileUid: string)
           abilityName: 'ClashVpnAbility',
           parameters: { requestId: Date.now(), previewOnly: true }
         };
-        await vpnExtension.startVpnExtensionAbility(want);
-        await connectCore(client, context);
+        await Promise.race([
+          (async (): Promise<void> => {
+            await vpnExtension.startVpnExtensionAbility(want);
+            await connectCore(client, context);
+          })(),
+          new Promise<void>((resolve, reject) => {
+            setTimeout(() => {
+              reject(new Error('预热拉起 VPN 扩展超时'));
+            }, WARMUP_START_TIMEOUT_MS);
+          })
+        ]);
       }
       const settings = await loadRuntimeSettings(context);
       // 预热阶段就带上运行参数，连接时参数没变才能跳过 Load。

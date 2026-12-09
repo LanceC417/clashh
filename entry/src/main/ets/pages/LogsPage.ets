@@ -1,6 +1,8 @@
 // LogsPage：订阅 Go 内核日志并在页面生命周期内展示。
 
+import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { ClashClient, ClashClientState, RpcMethod, RpcResult } from 'proxy_core';
+import { sanitizeLogPayload } from '../service/DiagSanitize';
 
 type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 
@@ -20,8 +22,11 @@ interface CoreLogMessage {
 
 @Component
 export struct LogsPage {
+  private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
   @State level: string = 'info';
   @State items: LogItem[] = [];
+  // 脱敏显示默认开启：日志正文里的订阅地址/IP 只显示类型占位。原始数据不受影响，关闭即看原文。
+  @State maskOn: boolean = true;
 
   private client: ClashClient = ClashClient.getInstance();
   private messageHandler: (result: RpcResult) => void = (result: RpcResult) => this.onCoreMessage(result);
@@ -55,6 +60,10 @@ export struct LogsPage {
   filteredItems(): LogItem[] {
     const threshold = this.levelIndex(this.level);
     return this.items.filter((item: LogItem) => this.levelIndex(item.level) >= threshold);
+  }
+
+  displayPayload(item: LogItem): string {
+    return this.maskOn ? sanitizeLogPayload(item.payload) : item.payload;
   }
 
   private onCoreMessage(result: RpcResult): void {
@@ -116,6 +125,18 @@ export struct LogsPage {
     NavDestination() {
       Column() {
         Row({ space: 8 }) {
+          Row({ space: 4 }) {
+            Text($r('app.string.logs_mask_toggle'))
+              .fontSize(12)
+              .fontColor(this.maskOn ? Color.White : $r('app.color.text_secondary'))
+            Text(this.maskOn ? '开' : '关')
+              .fontSize(12)
+              .fontColor(this.maskOn ? Color.White : $r('app.color.text_secondary'))
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(this.maskOn ? $r('app.color.brand') : $r('app.color.container_background'))
+          .borderRadius(14)
+          .onClick(() => { this.maskOn = !this.maskOn; })
           ForEach(this.levels, (lv: string) => {
             Text(lv.toUpperCase())
               .fontSize(12)
@@ -127,11 +148,19 @@ export struct LogsPage {
           })
         }.padding({ left: 12, right: 12, bottom: 8 }).width('100%')
 
+        if (this.items.length > 0) {
+          Row() {
+            Text(`共 ${this.items.length} 条日志`)
+              .fontSize(12).fontColor($r('app.color.text_tertiary')).layoutWeight(1)
+            Button('清空日志', { type: ButtonType.Normal })
+              .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).onClick(() => { this.items = []; })
+          }.width('100%').padding({ left: 12, right: 12 })
+        }
         if (this.filteredItems().length === 0) {
           Column() {
             Text(this.client.getState() === ClashClientState.Connected ? '暂无日志' : '内核未连接')
               .fontSize(14).fontColor($r('app.color.text_tertiary'))
-          }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ bottom: 100 })
+          }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
         } else {
           List({ space: 4 }) {
             ForEach(this.filteredItems(), (item: LogItem, index: number) => {
@@ -139,18 +168,18 @@ export struct LogsPage {
                 Row({ space: 8 }) {
                   Text(item.level.toUpperCase()).fontSize(10).fontColor(this.colorForLevel(item.level)).width(56)
                   Text(item.time).fontSize(11).fontColor($r('app.color.text_tertiary')).width(64)
-                  Text(item.payload).fontSize(12).layoutWeight(1).fontColor(this.colorForLevel(item.level))
+                  Text(this.displayPayload(item)).fontSize(12).layoutWeight(1).fontColor(this.colorForLevel(item.level))
                 }.padding({ left: 12, right: 12, top: 6, bottom: 6 }).width('100%')
               }
             }, (item: LogItem, index: number) => `${item.time}-${index}`)
-          }.layoutWeight(1).padding({ bottom: 112 }).scrollBar(BarState.Off)
+          }.layoutWeight(1).padding({ bottom: 24 }).scrollBar(BarState.Off)
         }
       }
       .width('100%').height('100%')
       .constraintSize({ maxWidth: 960 })
     }
-    .title('日志')
-    .menus([{ value: '清空', icon: $r('sys.symbol.trash'), action: () => { this.items = []; } }])
+    .title('日志', this.destinationTitle)
+    .hideBackButton(false)
     .width('100%').height('100%').backgroundColor($r('app.color.background'))
   }
 }

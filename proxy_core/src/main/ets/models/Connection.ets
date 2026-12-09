@@ -37,7 +37,7 @@ export interface ConnectionMetaData {
 
 /** 单条连接 */
 export interface ConnectionInfo {
-  /** 连接 id */
+  /** 连接 id（内核 Tracker UUID，重连会更换） */
   id: string;
   /** 元数据 */
   metadata: ConnectionMetaData;
@@ -47,8 +47,10 @@ export interface ConnectionInfo {
   download: number;
   /** 建立时间（RFC3339） */
   start: string;
-  /** 链路（节点链） */
+  /** 链路（节点链，链尾为实际出口，如 DIRECT） */
   chains: string[];
+  /** 供应商链（与 chains 对齐，可为空） */
+  providerChains?: string[];
   /** 规则类型 */
   rule: string;
   /** 规则匹配值 */

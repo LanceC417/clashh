@@ -43,6 +43,11 @@ export async function recoverVpnIfNeeded(context: common.UIAbilityContext): Prom
     if (active !== false) {
       return;
     }
+    // 网络切换时一次拓扑快照可能漏掉仍活动的 VPN。先确认，再触发有副作用的恢复。
+    await new Promise<void>((resolve) => { setTimeout(resolve, 850); });
+    if (VpnControlService.isConnecting() || await isOwnVpnActive() !== false) {
+      return;
+    }
     const intent = await new VpnSessionStore(context).read();
     if (!intent.desired || intent.profileId.length === 0) {
       // 用户本来就没想连（或主动断开），只做状态对齐即可。

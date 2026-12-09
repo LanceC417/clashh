@@ -11,6 +11,7 @@ import { ProfileRepository, ProfileStoreData } from './ProfileRepository';
 import { loadRuntimeSettings, RuntimeCoreSettings } from './RuntimeSettings';
 import { backgroundKeeper } from './BackgroundKeeper';
 import { VpnSessionStore } from './VpnSessionStore';
+import { runVpnStepBeforeDeadline } from './VpnStepDeadline';
 import { isOwnVpnActive } from './VpnNetworkStatus';
 import { awaitWarmUp, isProfileLoaded, resetWarmUp } from './CoreSession';
 
@@ -27,6 +28,8 @@ function optionsSignature(settings: RuntimeCoreSettings): string {
 }
 
 const TAG = 'VpnControlService';
+const VPN_CONSENT_DEADLINE_MS = 30000;
+const VPN_FAILURE_CLEANUP_MS = 3000;
 const CORE_CONNECT_RETRY = 8;
 const CORE_CONNECT_DELAY_MS = 150;
 /**
@@ -73,6 +76,9 @@ export class VpnControlService {
   }
 
   static async start(context: common.UIAbilityContext, automatic: boolean = false): Promise<void> {
+    if (connectInFlight) {
+      throw new Error('VPN 正在连接，请稍候');
+    }
     const client = ClashClient.getInstance();
     connectInFlight = true;
     // 连接耗时拆解：每一步都打一条 [timing]，真机 hilog 里能直接看出瓶颈。
@@ -93,12 +99,18 @@ export class VpnControlService {
       await awaitWarmUp();
       lap('warmup');
       if (client.getState() !== ClashClientState.Connected) {
+        let extensionTimely: boolean = true;
         try {
-          await vpnExtension.startVpnExtensionAbility(VpnControlService.vpnWant(context, true));
+          extensionTimely = await runVpnStepBeforeDeadline(
+            () => vpnExtension.startVpnExtensionAbility(VpnControlService.vpnWant(context, true)),
+            VPN_CONSENT_DEADLINE_MS);
         } catch (startError) {
           // 扩展可能还在「断开后保留窗口」里活着，重复拉起会报错；连 Socket 会告诉我们真实状态。
           hilog.warn(0x0000, TAG, '拉起 VPN 扩展返回异常（可能是保留窗口内重复拉起）: %{public}s',
             (startError as Error).message);
+        }
+        if (!extensionTimely) {
+          throw new Error('系统 VPN 授权未响应，请重试');
         }
         lap('extStart');
         await VpnControlService.connectCore(client, context);
@@ -126,7 +138,9 @@ export class VpnControlService {
       await client.disconnect();
       await backgroundKeeper.stop(context);
       try {
-        await vpnExtension.stopVpnExtensionAbility(VpnControlService.vpnWant(context, false));
+        await runVpnStepBeforeDeadline(
+          () => vpnExtension.stopVpnExtensionAbility(VpnControlService.vpnWant(context, false)),
+          VPN_FAILURE_CLEANUP_MS);
       } catch (stopError) {
         hilog.warn(0x0000, TAG, '启动失败后的清理未完成: %{public}s', (stopError as Error).message);
       }
@@ -167,7 +181,7 @@ export class VpnControlService {
         return;
       }
       const intent = await new VpnSessionStore(context).read();
-      if (intent.desired) {
+      if (intent.desired || connectInFlight) {
         // 用户意图仍是连接（可能正在自动恢复），不能主动销毁扩展。
         return;
       }
@@ -241,14 +255,7 @@ export class VpnControlService {
     cancelCoreRelease();
     releaseTimer = setTimeout(() => {
       releaseTimer = -1;
-      void (async (): Promise<void> => {
-        try {
-          await vpnExtension.stopVpnExtensionAbility(VpnControlService.vpnWant(context, false));
-        } catch (error) {
-          hilog.warn(0x0000, TAG, '释放保活内核失败: %{public}s', (error as Error).message);
-        }
-        resetWarmUp();
-      })();
+      void VpnControlService.releaseWarmCore(context, '保留窗口到期');
     }, KEEP_CORE_WARM_MS);
   }
 
