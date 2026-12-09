@@ -3,11 +3,11 @@
 // v0.2.0 重组：诊断优先——连接详情 / 请求记录 / 日志 / 资源归入“诊断”组并置顶；
 // 设置与关于收拢为“应用”组。路由名（ToolRoute）保持不变，外部深链接与卡片
 // router 行为不受影响。
-// 约定：DNS / 端口 / 国内直连只在 SettingsPage“高级设置”里维护，工具页各子页
+// 约定：DNS / 端口 / 国内直连只在设置页中维护，工具页各子页
 // 不再重复；流量总览归首页，本页不设流量入口。桌面卡片与后台通知由系统侧保持，
 // 本页不做占位开关，只在页脚说明状态入口。
 
-import { observeDestinationVisibility } from '../common/ImmersiveDestinationTitle';
+import { immersiveRootTitle, observeDestinationVisibility, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
 import { ConnectionsPage } from './ConnectionsPage';
 import { LogsPage } from './LogsPage';
 import { RequestsPage } from './RequestsPage';
@@ -23,7 +23,7 @@ type ToolRoute = 'connections' | 'logs' | 'requests' | 'resources' | 'settings' 
 // 入口项
 interface MoreItem {
   icon: Resource;
-  title: string;
+  title: ResourceStr;
   desc: string;
   route: ToolRoute;
 }
@@ -39,6 +39,7 @@ export struct MorePage {
   @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
   private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
   @Prop dockClearance: number = 0;
+  private readonly rootTitle: NavigationTitleOptions = immersiveRootTitle();
   private pathStack: NavPathStack = new NavPathStack();
   private onDestinationVisibilityChanged: (visible: boolean) => void = () => {};
 
@@ -55,7 +56,7 @@ export struct MorePage {
     {
       title: '应用',
       items: [
-        { icon: $r('sys.symbol.gearshape_fill'), title: '高级设置', desc: '语言 · 外观 · DNS · 端口 · 国内直连', route: 'settings' },
+        { icon: $r('sys.symbol.gearshape_fill'), title: $r('app.string.settings_page_title'), desc: '语言 · 外观 · DNS · 端口 · 国内直连', route: 'settings' },
         { icon: $r('sys.symbol.info_circle_fill'), title: '关于', desc: '版本与说明', route: 'about' },
       ]
     }
@@ -70,7 +71,10 @@ export struct MorePage {
       this.ToolRoot()
     }
     .mode(NavigationMode.Stack)
-    .hideTitleBar(true)
+    .title($r('app.string.tab_more'), this.rootTitle)
+    .titleMode(NavigationTitleMode.Mini)
+    .hideBackButton(true)
+    .hideToolBar(true)
     .navDestination(this.ToolDestination)
     .width('100%')
     .height('100%')
@@ -82,9 +86,6 @@ export struct MorePage {
     Stack({ alignContent: Alignment.Top }) {
       Scroll() {
         Column({ space: 12 }) {
-          Row() {
-            Text('工具').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
-          }.width('100%').height(48).alignItems(VerticalAlign.Center)
           ForEach(this.groups, (group: MoreGroup) => {
             Column({ space: 8 }) {
               Text(group.title)
@@ -96,7 +97,7 @@ export struct MorePage {
               Column() {
                 ForEach(group.items, (item: MoreItem) => {
                   this.EntryRow(item)
-                }, (item: MoreItem) => item.title)
+                }, (item: MoreItem) => item.route)
               }
               .width('100%')
               .backgroundColor($r('app.color.container_background'))
@@ -112,10 +113,10 @@ export struct MorePage {
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
             .padding({ left: 4, top: 4 })
-          Blank().height(this.dockClearance + this.scrollInsets.bottom).width('100%').accessibilityLevel('no')
         }
         .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
-          right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12, top: this.scrollInsets.top })
+          right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
+          bottom: this.dockClearance + this.scrollInsets.bottom })
         .width('100%').constraintSize({ maxWidth: 840 })
         .alignItems(HorizontalAlign.Start)
       }

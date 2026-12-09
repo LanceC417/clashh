@@ -53,6 +53,10 @@
       "value": "配置"
     },
     {
+      "name": "tab_more",
+      "value": "工具"
+    },
+    {
       "name": "home_greeting",
       "value": "你好"
     },
@@ -153,6 +157,10 @@
       "value": "脱敏显示"
     },
     {
+      "name": "settings_page_title",
+      "value": "设置"
+    },
+    {
       "name": "settings_group_general",
       "value": "通用"
     },
@@ -247,6 +255,18 @@
     {
       "name": "home_go_config",
       "value": "去配置页导入"
+    },
+    {
+      "name": "home_proxy_loading",
+      "value": "正在加载代理组…"
+    },
+    {
+      "name": "home_proxy_waiting",
+      "value": "内核还未就绪。可重试，或连接后查看代理组。"
+    },
+    {
+      "name": "home_proxy_load_failed",
+      "value": "暂时无法读取代理组，请重试。"
     },
     {
       "name": "home_proxy_empty",

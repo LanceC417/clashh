@@ -2,6 +2,7 @@
   "color": [
     { "name": "start_window_background", "value": "#F1F3F5" },
     { "name": "background", "value": "#F1F3F5" },
+    { "name": "root_navigation_tint", "value": "#CCF1F3F5" },
     { "name": "edge_fade_clear", "value": "#01F1F3F5" },
     { "name": "container_background", "value": "#FFFFFFFF" },
     { "name": "list_item_background_color", "value": "#FFFFFFFF" },

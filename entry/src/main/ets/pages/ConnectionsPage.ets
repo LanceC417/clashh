@@ -3,7 +3,7 @@ import { showClashToast } from '../common/ClashPopup';
 //
 // 工具页内“连接详情与网络诊断优先”：本页顶部是用户触发的基础检查与脱敏诊断
 // 输出，下方是实时连接列表与单条详情。
-// DNS / 端口 / 国内直连只在“高级设置”（SettingsPage）维护，本页不再重复；
+// DNS / 端口 / 国内直连只在设置页（SettingsPage）维护，本页不再重复；
 // 流量总览归首页，本页只保留连接维度的聚合统计（不重复流量页）。
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';

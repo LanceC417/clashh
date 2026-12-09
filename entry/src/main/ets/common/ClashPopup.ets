@@ -1,12 +1,14 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { display, promptAction, UIContext, uiMaterial, window } from '@kit.ArkUI';
 
-function immersivePopupMaterial(isDialog: boolean): SystemUiMaterial | undefined {
+function immersivePopupMaterial(): SystemUiMaterial | undefined {
   if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
     try {
       if (uiMaterial.isImmersiveMaterialSupported()) {
         return new uiMaterial.ImmersiveMaterial({
-          style: isDialog ? uiMaterial.ImmersiveStyle.ULTRA_THICK : uiMaterial.ImmersiveStyle.THIN,
+          // 轻提示和模态共用折射更明显的超薄样式。
+          // 这里是材质样式而非算力档位，实际材质等级由设备决定。
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           applyShadow: true,
         });
       }
@@ -49,7 +51,7 @@ export function showClashToast(context: UIContext, message: ResourceStr): void {
       message, duration: 2000, alignment: Alignment.Top, offset: { dx: 0, dy: offset },
     };
     const prompt = context.getPromptAction();
-    const material = immersivePopupMaterial(false);
+    const material = immersivePopupMaterial();
     if (material !== undefined) {
       options.systemMaterial = material;
       try {
@@ -64,7 +66,7 @@ export function showClashToast(context: UIContext, message: ResourceStr): void {
 }
 
 export function clashDialogMaterial(): SystemUiMaterial | undefined {
-  return immersivePopupMaterial(true);
+  return immersivePopupMaterial();
 }
 
 /** Modal confirmations and selections preserve their native button results and centered reading flow. */

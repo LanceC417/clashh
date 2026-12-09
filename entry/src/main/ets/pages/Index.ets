@@ -1,7 +1,7 @@
 // 顶层滚动内容与原生沉浸光感 Dock 分层；进入任何子页时只保留该子页。
 
 import { DividerMode, HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
-import { isPhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
+import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { HomePage } from './HomePage';
 import { ConfigurationPage } from './ConfigurationPage';
 import { MorePage } from './MorePage';
@@ -11,19 +11,28 @@ const TAB_HOME = 0;
 const TAB_CONFIG = 1;
 const TAB_TOOLS = 2;
 const DOCK_HEIGHT = 52;
-const DOCK_COMPACT_MARGIN = 8;
-const DOCK_WIDE_MARGIN = 24;
-const DOCK_CONTENT_GAP = 16;
+// 与 HMTrans 的原生悬浮标签栏保持同样的垂直布局。
+const DOCK_BOTTOM_MARGIN = 24;
+const DOCK_HOST_HEIGHT = 88;
+const DOCK_CONTENT_GAP = 20;
 const DOCK_GRADIENT_HEIGHT = 88;
 const DOCK_SIDE_MARGIN = 16;
+const DOCK_MIN_SIDE_MARGIN = 8;
+const DOCK_WIDTH = 228;
+const DOCK_ITEM_WIDTH = 66;
+const DOCK_MIN_ITEM_WIDTH = 44;
 
 @Entry
 @Component
 struct Index {
-  @StorageLink('currentWidthBreakpoint') widthBp: number = 1;
   @State currentIndex: number = 0;
   @State private configDestinationVisible: boolean = false;
   @State private toolDestinationVisible: boolean = false;
+  @State private dockSafeAreaExtension: number = 0;
+  @State private dockViewportWidth: number = DOCK_WIDTH + 2 * DOCK_SIDE_MARGIN;
+  private readonly dockViewport = new EdgeToEdgeScroll((insets: ScrollInsets): void => {
+    this.dockSafeAreaExtension = insets.bottom;
+  });
 
   private dockMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   private dockMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
@@ -31,23 +40,42 @@ struct Index {
   aboutToAppear(): void {
     try {
       const materials = hdsMaterial.getSystemMaterialTypes();
-      // AV/系统版本可能对最高档的采样阴影作矩形裁切。柔和档仍由系统绘制沉浸光感。
       if (materials.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
         this.dockMaterialType = hdsMaterial.MaterialType.IMMERSIVE;
-        this.dockMaterialLevel = hdsMaterial.MaterialLevel.GENTLE;
+        this.dockMaterialLevel = hdsMaterial.MaterialLevel.EXQUISITE;
       }
+      // 不支持沉浸式材质的设备使用系统自适应，不指定较低档位。
     } catch (_) {
       // 未知能力交给系统自适应，不用自绘磨砂兜底。
     }
   }
 
-  private dockBottomMargin(): number {
-    return isPhoneBreakpoint(this.widthBp) ? DOCK_COMPACT_MARGIN : DOCK_WIDE_MARGIN;
+  private dockClearance(): number {
+    // 页面已经自己计入滚动视口的底部安全区；这里只给 Dock 侵入安全内容区的高度。
+    return Math.max(0, DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + DOCK_CONTENT_GAP - this.dockSafeAreaExtension);
   }
 
-  private dockClearance(): number {
-    // Dock 锚定在正常布局的底部安全区；系统手势条不再重复加到滚动尾距。
-    return DOCK_HEIGHT + this.dockBottomMargin() + DOCK_CONTENT_GAP;
+  private updateDockViewport(area: Area): void {
+    this.dockViewport.measureScroll(area);
+    const width = Math.floor(Number.parseFloat('' + area.width));
+    if (Number.isFinite(width) && width > 0 && this.dockViewportWidth !== width) {
+      this.dockViewportWidth = width;
+    }
+  }
+
+  private dockSideMargin(): number {
+    return Math.min(DOCK_SIDE_MARGIN,
+      Math.max(DOCK_MIN_SIDE_MARGIN, Math.floor((this.dockViewportWidth - DOCK_WIDTH) / 2)));
+  }
+
+  private dockWidth(): number {
+    // 与 HMTrans 一样用 228vp，只在极窄分屏里收窄。
+    return Math.min(DOCK_WIDTH,
+      Math.max(DOCK_MIN_ITEM_WIDTH * 3 + 24, this.dockViewportWidth - 2 * this.dockSideMargin()));
+  }
+
+  private dockItemWidth(): number {
+    return Math.min(DOCK_ITEM_WIDTH, Math.floor((this.dockWidth() - 24) / 3));
   }
 
   private showDock(): boolean {
@@ -75,7 +103,7 @@ struct Index {
         .fontWeight(this.currentIndex === index ? FontWeight.Medium : FontWeight.Normal)
         .fontColor(this.currentIndex === index ? $r('app.color.brand') : $r('app.color.text_secondary'))
     }
-    .width(84)
+    .width(this.dockItemWidth())
     .height(44)
     .justifyContent(FlexAlign.Center)
     .backgroundColor(Color.Transparent)
@@ -105,9 +133,8 @@ struct Index {
         .backgroundColor(Color.Transparent)
         .tabBar(this.TabBuilder(TAB_TOOLS, $r('sys.symbol.square_grid_2x2'), '工具'))
     }
-    // 浮动胶囊尺寸归 HDS；透明宿主贴合视口，避免局部视口裁切原生采样与阴影。
-    .width('100%').height('100%')
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    // 固定高度只负责胶囊和材质采样；真实底边由可扩展的外层视口负责。
+    .width('100%').height(DOCK_HOST_HEIGHT)
     .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
     .vertical(false)
@@ -118,16 +145,15 @@ struct Index {
     .scrollable(false)
     .animationDuration(220)
     .barFloatingStyle({
-      barWidth: { smallWidth: 264, mediumWidth: 306, largeWidth: 354 },
-      barSideMargin: DOCK_SIDE_MARGIN,
-      barBottomMargin: this.dockBottomMargin(),
+      barWidth: { smallWidth: this.dockWidth(), mediumWidth: this.dockWidth(), largeWidth: this.dockWidth() },
+      barSideMargin: this.dockSideMargin(),
+      barBottomMargin: DOCK_BOTTOM_MARGIN,
       gradientMask: { maskColor: Color.Transparent, maskHeight: DOCK_GRADIENT_HEIGHT },
       adaptToHandedness: false,
       systemMaterialEffect: {
         materialType: this.dockMaterialType,
         materialLevel: this.dockMaterialLevel
-      },
-      thermoCtrl: true
+      }
     })
     .onChange((index: number) => {
       if (index !== this.currentIndex) {
@@ -158,9 +184,18 @@ struct Index {
           .visibility(this.currentIndex === TAB_TOOLS ? Visibility.Visible : Visibility.None)
       }
       .width('100%').height('100%')
+      .onAreaChange((_: Area, area: Area) => { this.dockViewport.measureSafe(area); })
 
       if (this.showDock()) {
-        this.MainDock()
+        // HMTrans 整个窗口为布局全屏；这里仅给 Dock 同样的底边，不改页面顶部和弹窗。
+        // 不要直接给固定 88vp 的 HdsTabs 扩展底边：固定高度的节点不能可靠地扩展下边布局。
+        Stack({ alignContent: Alignment.Bottom }) {
+          this.MainDock()
+        }
+        .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
+        .hitTestBehavior(HitTestMode.Transparent)
+        .onAreaChange((_: Area, area: Area) => { this.updateDockViewport(area); })
       }
     }
     .width('100%').height('100%')

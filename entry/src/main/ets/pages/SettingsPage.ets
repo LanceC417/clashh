@@ -507,7 +507,7 @@ export struct SettingsPage {
       .height('100%')
       .alignItems(HorizontalAlign.Center)
     }
-    .title($r('app.string.settings_group_advanced'), this.destinationTitle)
+    .title($r('app.string.settings_page_title'), this.destinationTitle)
     .hideBackButton(false)
     .width('100%')
     .height('100%')

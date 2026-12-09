@@ -47,6 +47,7 @@ export struct HomeProxySection {
   private modes: string[] = ['rule', 'global', 'direct'];
 
   @State loading: boolean = false;
+  @State waitingForCore: boolean = false;
   @State error: string = '';
   @State hasProfile: boolean = false;
   @State groups: ProxyGroup[] = [];
@@ -94,6 +95,7 @@ export struct HomeProxySection {
   private syncViewState(): void {
     this.loading = this.vm.loading;
     this.error = this.vm.error;
+    this.waitingForCore = this.vm.waitingForCore;
     this.hasProfile = this.vm.hasProfile;
     this.groups = Array.from(this.vm.groups);
     this.proxies = this.vm.proxies;
@@ -270,13 +272,28 @@ export struct HomeProxySection {
         if (this.loading) {
           Row({ space: 10 }) {
             LoadingProgress().width(20).height(20)
-            Text($r('app.string.proxy_latency_testing'))
+            Text($r('app.string.home_proxy_loading'))
               .fontSize(13)
               .fontColor($r('app.color.text_tertiary'))
           }
           .padding(16)
           .width('100%')
           .justifyContent(FlexAlign.Center)
+        } else if (this.groups.length === 0 && (this.waitingForCore || this.error.length > 0)) {
+          Column({ space: 10 }) {
+            Text(this.waitingForCore ? $r('app.string.home_proxy_waiting') : $r('app.string.home_proxy_load_failed'))
+              .fontSize(13)
+              .fontColor($r('app.color.text_tertiary'))
+              .textAlign(TextAlign.Center)
+            Button($r('app.string.home_proxy_retry'))
+              .height(32)
+              .fontSize(12)
+              .type(ButtonType.Capsule)
+              .onClick(() => this.retry())
+          }
+          .padding(16)
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
         } else if (!this.hasProfile) {
           Column({ space: 10 }) {
             Text($r('app.string.home_no_profile'))
@@ -293,16 +310,9 @@ export struct HomeProxySection {
           .alignItems(HorizontalAlign.Center)
         } else if (this.groups.length === 0) {
           Column({ space: 10 }) {
-            Text(this.error.length > 0 ? this.error : $r('app.string.home_proxy_empty'))
+            Text($r('app.string.home_proxy_empty'))
               .fontSize(13)
               .fontColor($r('app.color.text_tertiary'))
-            if (this.error.length > 0) {
-              Button($r('app.string.home_proxy_retry'))
-                .height(32)
-                .fontSize(12)
-                .type(ButtonType.Capsule)
-                .onClick(() => this.retry())
-            }
           }
           .padding(16)
           .width('100%')

@@ -17,6 +17,7 @@ export function immersiveDestinationTitle(): NavigationTitleOptions {
     try {
       if (uiMaterial.isImmersiveMaterialSupported()) {
         options.systemMaterial = new uiMaterial.ImmersiveMaterial({
+          // 原生 Navigation 回退键和菜单按钮使用超薄样式；材质等级由系统决定。
           style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           interactive: true,
           lightEffect: {}
@@ -25,6 +26,22 @@ export function immersiveDestinationTitle(): NavigationTitleOptions {
     } catch (_error) {
       // 仅退回原生默认标题栏材质，不中断页面构建。
     }
+  }
+  return options;
+}
+
+/** 三个一级页共用固定标题栏；二级页继续使用原来的 Navigation 外观。 */
+export const ROOT_TITLE_HEIGHT: number = 56;
+
+export function immersiveRootTitle(): NavigationTitleOptions {
+  const options: NavigationTitleOptions = immersiveDestinationTitle();
+  options.barStyle = BarStyle.STACK;
+  if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
+    // 原生渐进模糊必须由系统绘制；指定 backgroundColor 会覆盖该效果。
+    options.backgroundColor = undefined;
+    options.scrollEffectOptions = { scrollEffectType: ScrollEffectType.GRADUAL_BLUR };
+  } else {
+    options.backgroundColor = $r('app.color.root_navigation_tint');
   }
   return options;
 }

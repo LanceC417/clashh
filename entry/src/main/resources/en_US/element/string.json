@@ -53,6 +53,10 @@
       "value": "Profiles"
     },
     {
+      "name": "tab_more",
+      "value": "Tools"
+    },
+    {
       "name": "home_greeting",
       "value": "Hello"
     },
@@ -209,6 +213,18 @@
       "value": "Import in Profiles"
     },
     {
+      "name": "home_proxy_loading",
+      "value": "Loading proxy groups…"
+    },
+    {
+      "name": "home_proxy_waiting",
+      "value": "The core is not ready yet. Retry, or connect to see proxy groups."
+    },
+    {
+      "name": "home_proxy_load_failed",
+      "value": "Could not load proxy groups. Try again."
+    },
+    {
       "name": "home_proxy_empty",
       "value": "No proxy groups in this profile"
     },
@@ -243,6 +259,10 @@
     {
       "name": "logs_mask_toggle",
       "value": "Masked"
+    },
+    {
+      "name": "settings_page_title",
+      "value": "Settings"
     },
     {
       "name": "settings_group_general",

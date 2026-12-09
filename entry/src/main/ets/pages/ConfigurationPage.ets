@@ -2,7 +2,7 @@ import { showClashToast, showClashDialog } from '../common/ClashPopup';
 // ConfigurationPage：配置页
 // 功能：订阅列表、扫码/链接/文件导入、新建、启用/更新/删除
 
-import { immersiveDestinationTitle, observeDestinationVisibility } from '../common/ImmersiveDestinationTitle';
+import { immersiveDestinationTitle, immersiveRootTitle, observeDestinationVisibility, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
 import { ClashClient, Profile, ProfileType } from 'proxy_core';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -17,12 +17,9 @@ import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
 
 
-// Mini 原生栏覆盖列表；首项为标题栏留位。
-const CONFIG_TITLE_HEIGHT: number = 56;
-
 @Component
 export struct ConfigurationPage {
-  private configurationTitle: NavigationTitleOptions = this.makeConfigurationTitle();
+  private configurationTitle: NavigationTitleOptions = immersiveRootTitle();
   private readonly fileImportIcon: SymbolGlyphModifier =
     new SymbolGlyphModifier($r('sys.symbol.doc_text_badge_arrow_up'));
   private readonly qrImportIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.qrcode'));
@@ -302,13 +299,6 @@ export struct ConfigurationPage {
     return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
   }
 
-  private makeConfigurationTitle(): NavigationTitleOptions {
-    const options: NavigationTitleOptions = immersiveDestinationTitle();
-    options.barStyle = BarStyle.STACK;
-    options.backgroundColor = Color.Transparent;
-    return options;
-  }
-
   build() {
     Navigation(this.pathStack) {
       this.ProfileRoot()
@@ -349,7 +339,7 @@ export struct ConfigurationPage {
             .width('100%').constraintSize({ maxWidth: 720 })
           }
           .width('100%').alignItems(HorizontalAlign.Center)
-          .padding({ top: this.scrollInsets.top + CONFIG_TITLE_HEIGHT })
+          .padding({ top: this.scrollInsets.top + ROOT_TITLE_HEIGHT })
         }
         if (this.loadError.length > 0 && this.profiles.length === 0) {
           ListItem() {
@@ -376,16 +366,13 @@ export struct ConfigurationPage {
           // ForEach 会复用旧节点，列表和详情页都会停留在旧名称。
           }, (p: Profile) => `${p.uid}:${p.name}:${p.desc ?? ''}:${p.url ?? ''}:${p.updated}`)
         }
-        ListItem() {
-          Column() {}
-            .height(this.dockClearance + this.scrollInsets.bottom)
-            .width('100%')
-        }.accessibilityLevel('no')
       }
       .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
       .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
         right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12 })
       .alignListItem(ListItemAlign.Center)
+      // 原生列表底部偏移不会像假尾项那样再带入一份 List space: 10。
+      .contentEndOffset(this.dockClearance + this.scrollInsets.bottom)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .clipContent(ContentClipMode.BOUNDARY)
       .scrollBar(BarState.Off)

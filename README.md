@@ -5,7 +5,7 @@
 > 鸿蒙原生 Clash 客户端 —— 基于 [mihomo](https://github.com/MetaCubeX/mihomo) 内核，
 > UI 参考 [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) 与 [ClashBox](https://github.com/xiaobaigroup/ClashBox)。
 
-ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过系统 VPN 接管流量，由本机 mihomo 内核处理代理。当前版本为 **v0.2.0**，版本记录见 [v0.2.0 更新说明](docs/release-notes/v0.2.0.md)。
+ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过系统 VPN 接管流量，由本机 mihomo 内核处理代理。当前源码对应 **v0.2.0（构建 1000009）**。查看[功能介绍与操作指南](docs/guide/user-guide.md)或[本次构建说明](docs/release-notes/v0.2.0-build-1000009.md)。
 
 ## 页面与功能
 
@@ -13,9 +13,9 @@ ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过�
 | --- | --- |
 | 首&#8288;页 | 连接与断开；查看当前节点、实时上下行速率、本次连接流量、本机每份配置的当月累计；切换规则 / 全局 / 直连、选择代理组和节点、测延迟 |
 | 配&#8288;置 | 从订阅地址、节点分享链接、文件或二维码导入；启用、更新、编辑或删除配置 |
-| 工&#8288;具 | 查看连接详情、请求记录、内核日志和 Geo 资源；调整 DNS、混合端口、外观等高级设置 |
+| 工&#8288;具 | 查看连接详情、请求记录、内核日志和 Geo 资源；在「设置」中调整 DNS、混合端口和外观 |
 
-HarmonyOS 7（API 26）在系统支持时使用原生沉浸光感；不支持材质的设备使用原生常规样式。
+首页、配置与工具使用原生叠放顶栏和紧凑悬浮胶囊；列表滚动到底时，在避开胶囊后再留 20vp。HarmonyOS 7（API 26）在设备支持时使用原生沉浸光感，不支持材质时交由系统自适应。
 
 ### 流量统计口径
 
@@ -25,14 +25,14 @@ HarmonyOS 7（API 26）在系统支持时使用原生沉浸光感；不支持材
 
 ## 界面预览
 
-以下为真机截图，配置与订阅名称、文件名及配置更新时间已脱敏。
+以下是 v0.2.0（构建 1000009）的带壳真机预览。配置、订阅、节点、文件名和时间已脱敏，截图中的月用量为示例。
 
 <p align="center">
   <img src="docs/screenshots/01-home.png" width="45%" alt="首页：连接、流量和代理操作">
   <img src="docs/screenshots/03-config.png" width="45%" alt="配置：链接、文件和扫码导入">
 </p>
 <p align="center">
-  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：诊断和高级设置">
+  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：诊断和设置">
   <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：查看和编辑配置">
 </p>
 

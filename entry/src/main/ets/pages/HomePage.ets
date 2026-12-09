@@ -4,6 +4,7 @@ import { showClashToast } from '../common/ClashPopup';
 
 import { HomeViewModel, HomeState } from '../viewmodel/HomeViewModel';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
+import { immersiveRootTitle, ROOT_TITLE_HEIGHT } from '../common/ImmersiveDestinationTitle';
 import { BreakpointFunction2D } from '../common/breakpoint/BreakPointSystem2D';
 import { HomeProxySection } from '../components/HomeProxySection';
 import { ProfileMonthlyTrafficSection } from '../components/ProfileMonthlyTrafficCard';
@@ -37,6 +38,7 @@ export struct HomePage {
   @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
   private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
   @Prop dockClearance: number = 0;
+  private readonly rootTitle: NavigationTitleOptions = immersiveRootTitle();
   /** 跳配置页（无配置 CTA / 订阅行用），由 Index 传入并切换 Tab。 */
   private onGoConfig: () => void = () => {};
 
@@ -257,19 +259,40 @@ export struct HomePage {
     return (b / 1024 / 1024 / 1024).toFixed(2) + ' GB';
   }
 
+  @Builder
+  private BrandTitle() {
+    Row() {
+      Column({ space: 4 }) {
+        Text('ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+        Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13)
+          .fontColor($r('app.color.text_tertiary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Image($r('app.media.box_cat_round')).width(44).height(44).borderRadius(22)
+    }
+    .width(PageWidth(this.widthBp, this.heightBp)).constraintSize({ maxWidth: 840 })
+    .padding({ left: 16, right: 16 })
+    .height(ROOT_TITLE_HEIGHT)
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
+    Navigation() {
+      this.HomeRoot()
+    }
+    .mode(NavigationMode.Stack)
+    .title({ builder: this.BrandTitle, height: ROOT_TITLE_HEIGHT }, this.rootTitle)
+    .titleMode(NavigationTitleMode.Mini)
+    .hideBackButton(true)
+    .hideToolBar(true)
+    .width('100%').height('100%')
+    .backgroundColor($r('app.color.background'))
+  }
+
+  @Builder
+  private HomeRoot() {
     Stack({ alignContent: Alignment.Top }) {
       Scroll() {
         Column({ space: 12 }) {
-          // 品牌与当前配置。
-          Row() {
-            Column({ space: 4 }) {
-              Text('ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-              Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13).fontColor($r('app.color.text_tertiary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Image($r('app.media.box_cat_round')).width(44).height(44).borderRadius(22)
-          }.width('100%').alignItems(VerticalAlign.Center)
-
           // 连接控制卡片（按钮 + 状态）
           Row() {
             Column({ space: 4 }) {
@@ -297,12 +320,9 @@ export struct HomePage {
             onGoConfig: () => this.onGoConfig()
           })
 
-          // 版本信息
-          Text(this.state.version || '--')
-            .fontSize(11).fontColor($r('app.color.text_tertiary')).width('100%').textAlign(TextAlign.Center)
-          Blank().height(this.dockClearance + this.scrollInsets.bottom).width('100%').accessibilityLevel('no')
         }
-        .padding({ left: 16, right: 16, top: 16 + this.scrollInsets.top })
+        .padding({ left: 16, right: 16, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
+          bottom: this.dockClearance + this.scrollInsets.bottom })
         .width(PageWidth(this.widthBp, this.heightBp))
         .constraintSize({ maxWidth: 840 })
       }

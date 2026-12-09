@@ -29,6 +29,8 @@ const BATCH_TEST_ROUND_MS = 32000;
 const BATCH_TEST_SIZE = 8;
 // 测速期间轮询内核 history 的间隔，让结果边测边显示。
 const POLL_INTERVAL_MS = 1200;
+// 扩展启动可能等待系统许可；首页不能一直显示加载动画。
+const GROUP_LOADING_DISPLAY_MS = 5000;
 
 export class ProxyViewModel {
   private client: ClashClient;
@@ -58,6 +60,8 @@ export class ProxyViewModel {
   loading: boolean = false;
   error: string = '';
   hasProfile: boolean = false;
+  waitingForCore: boolean = false;
+  private refreshEpoch: number = 0;
 
   /** 数据变化回调 */
   onChange: (() => void) | null = null;
@@ -72,37 +76,59 @@ export class ProxyViewModel {
 
   /** 刷新代理列表；silent=true 时已有旧数据，不进 loading，后台静默更新。 */
   async refresh(context: common.UIAbilityContext, silent: boolean = false): Promise<void> {
+    const epoch = ++this.refreshEpoch;
     this.context = context;
-    this.loading = !silent;
-    this.error = silent ? this.error : '';
+    this.loading = !silent && this.groups.length === 0;
+    this.error = '';
+    this.waitingForCore = false;
     this.notify();
-    try {
-      this.repository = new ProfileRepository(context);
-      const store: ProfileStoreData = await this.repository.list();
-      this.hasProfile = store.current.length > 0;
-      // 换配置后旧节点的测速结果不再有参考价值，一并清掉。
-      if (store.current !== this.profileUid) {
-        this.delays = {};
+    const loadingTimer = setTimeout(() => {
+      if (epoch === this.refreshEpoch) {
+        this.loading = false;
+        this.waitingForCore = this.groups.length === 0;
+        this.notify();
       }
-      this.profileUid = store.current;
-      if (!this.hasProfile) {
-        this.groups = [];
-        this.proxies = {};
+    }, GROUP_LOADING_DISPLAY_MS);
+    try {
+      const repository = new ProfileRepository(context);
+      const store: ProfileStoreData = await repository.list();
+      if (epoch !== this.refreshEpoch) {
         return;
       }
-      this.client = await ensureCoreProfile(context, store.current);
-      await this.queryGroups();
-    } catch (e) {
-      this.error = (e as Error).message;
-      console.error('[ProxyViewModel] 刷新失败:', this.error);
-      // 静默刷新失败时保留旧列表，避免把用户正在看的页面清成空态。
-      if (!silent) {
+      this.repository = repository;
+      this.hasProfile = store.current.length > 0;
+      if (store.current !== this.profileUid) {
+        this.delays = {};
         this.groups = [];
         this.proxies = {};
+        this.expanded.clear();
+        this.profileUid = store.current;
+        this.notify();
+      }
+      if (!this.hasProfile) {
+        return;
+      }
+      const client = await ensureCoreProfile(context, store.current);
+      if (epoch !== this.refreshEpoch) {
+        return;
+      }
+      await this.queryGroups(epoch, client);
+      if (epoch === this.refreshEpoch) {
+        this.client = client;
+      }
+    } catch (e) {
+      if (epoch === this.refreshEpoch) {
+        this.error = (e as Error).message;
+        console.error('[ProxyViewModel] 刷新失败:', this.error);
+        // 已确认是同一配置时保留已加载的代理组。
       }
     } finally {
-      this.loading = false;
-      this.notify();
+      clearTimeout(loadingTimer);
+      if (epoch === this.refreshEpoch) {
+        this.loading = false;
+        this.waitingForCore = false;
+        this.notify();
+      }
     }
   }
 
@@ -300,8 +326,11 @@ export class ProxyViewModel {
     this.onChange?.();
   }
 
-  private async queryGroups(): Promise<void> {
-    const raw = await this.client.request(RpcMethod.QueryProxyGroup);
+  private async queryGroups(epoch: number = this.refreshEpoch, client: ClashClient = this.client): Promise<void> {
+    const raw = await client.request(RpcMethod.QueryProxyGroup);
+    if (epoch !== this.refreshEpoch) {
+      return;
+    }
     const data = JSON.parse(raw) as ProxiesResponse;
     // ClashBox 的 NAPI 直接返回代理映射；mihomo HTTP API 则包在 proxies 字段中。
     // 同时兼容两种结构，避免配置已经加载却被界面误判为空。
