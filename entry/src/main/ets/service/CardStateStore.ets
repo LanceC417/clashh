@@ -15,6 +15,7 @@ import { ProfileRepository, ProfileStoreData } from './ProfileRepository';
 import { isOwnVpnActive } from './VpnNetworkStatus';
 import { CardInverseColorStore } from './CardInverseColorStore';
 import { VpnSessionStore } from './VpnSessionStore';
+import { resolveCardVpnFlags } from './VpnPresence';
 
 const TAG = 'CardStateStore';
 
@@ -38,6 +39,8 @@ export interface CardSnapshot {
   formId: string;
   dimension: string;
   connected: boolean;
+  /** 网络证据未知（系统查询失败）：卡片显示「状态核对中」，不冒充已连接/已断开。 */
+  checking: boolean;
   /** 用户意图是连接，但系统 VPN 网卡已不在（被系统停止，需要恢复） */
   dropped: boolean;
   /** 正在自动恢复 VPN，卡片显示「恢复中…」而不是直接翻成断开 */
@@ -69,9 +72,11 @@ export function initialSnapshot(formId: string, dimension: string, textColor: st
     formId,
     dimension,
     connected: false,
+    // 首帧还没有任何证据：显示「状态核对中」，不假装「切换中」或「已断开」。
+    checking: true,
     dropped: false,
     reconnecting: false,
-    busy: true,
+    busy: false,
     delayBusy: false,
     profileName: '--',
     nodeName: '--',
@@ -91,6 +96,7 @@ export function buildBindingData(snapshot: CardSnapshot): formBindingData.FormBi
     'formId': snapshot.formId,
     'dimension': snapshot.dimension,
     'connected': snapshot.connected,
+    'checking': snapshot.checking,
     'dropped': snapshot.dropped,
     'reconnecting': snapshot.reconnecting,
     'busy': snapshot.busy,
@@ -117,9 +123,9 @@ export function buildBindingData(snapshot: CardSnapshot): formBindingData.FormBi
 
 interface CardBaseState {
   connected: boolean;
+  /** 系统查询失败：卡片显示「状态核对中」，而不是猜一个确定态。 */
+  checking: boolean;
   dropped: boolean;
-  /** 系统 VPN 查询失败：不要把这次结果推给卡片，否则会凭空翻灯。 */
-  networkUnknown: boolean;
   profileName: string;
   nodeName: string;
   textColor: string;
@@ -284,10 +290,9 @@ export async function testCardDelays(context: common.Context): Promise<void> {
 }
 
 async function collectBase(context: common.Context): Promise<CardBaseState> {
-  // null 代表系统查询失败，不能当作已连接，也不能误报为断开后的确定态；这里按未连接渲染。
-  const active = await isOwnVpnActive();
-  const connected = active === true;
-  const networkUnknown = active === null;
+  // 三态归并统一走 resolveCardVpnFlags：null（系统查询失败）是「核对中」，
+  // 既不能当作已连接，也不能误报为断开后的确定态。
+  const active: boolean | null = await isOwnVpnActive();
   // 「意图连接 + 网卡确实不在」才是被系统中断；active===null 是查询失败，不能误报。
   let desired = false;
   try {
@@ -295,7 +300,10 @@ async function collectBase(context: common.Context): Promise<CardBaseState> {
   } catch (error) {
     hilog.warn(0x0000, TAG, '读取连接意图失败: %{public}s', (error as Error).message);
   }
-  const dropped = desired && active === false;
+  const flags = resolveCardVpnFlags(active, desired);
+  const connected = flags.connected;
+  const dropped = flags.dropped;
+  const checking = flags.checking;
   let profileName = '--';
   let store: ProfileStoreData = { profiles: [], current: '' };
   try {
@@ -310,8 +318,8 @@ async function collectBase(context: common.Context): Promise<CardBaseState> {
   const updatedAt = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
   return {
     connected,
+    checking,
     dropped,
-    networkUnknown,
     profileName,
     nodeName: view.current,
     textColor,
@@ -330,6 +338,7 @@ function snapshotOf(
     formId,
     dimension,
     connected: base.connected,
+    checking: base.checking,
     dropped: base.dropped,
     reconnecting,
     busy,
@@ -348,9 +357,8 @@ export async function pushToForm(
   context: common.Context, formId: string, dimension: string, busy: boolean
 ): Promise<void> {
   const base = await collectBase(context);
-  if (base.networkUnknown) {
-    hilog.warn(0x0000, TAG, '系统 VPN 查询失败，跳过本次卡片刷新（保留上一次状态）');
-    return;
+  if (base.checking) {
+    hilog.warn(0x0000, TAG, '系统 VPN 查询失败，卡片显示「状态核对中」');
   }
   await formProvider.updateForm(formId,
     buildBindingData(snapshotOf(base, formId, dimension, busy, false, false)));
@@ -367,9 +375,8 @@ export async function refreshAllForms(
 ): Promise<void> {
   const forms = await formProvider.getPublishedRunningFormInfos();
   const base = await collectBase(context);
-  if (base.networkUnknown) {
-    hilog.warn(0x0000, TAG, '系统 VPN 查询失败，跳过本次全量卡片刷新');
-    return;
+  if (base.checking) {
+    hilog.warn(0x0000, TAG, '系统 VPN 查询失败，卡片显示「状态核对中」');
   }
   for (const info of forms) {
     const dimension = dimensionFromValue(info.dimension);
@@ -396,7 +403,7 @@ export async function pushBusyToForms(context: common.Context): Promise<void> {
     for (const info of forms) {
       try {
         await formProvider.updateForm(info.formId,
-          formBindingData.createFormBindingData({ 'busy': true }));
+          formBindingData.createFormBindingData({ 'busy': true, 'checking': false }));
       } catch (error) {
         hilog.warn(0x0000, TAG, '推送卡片忙碌态失败 %{public}s: %{public}s',
           info.formId, (error as Error).message);
@@ -439,7 +446,7 @@ export async function pushReconnectingToForms(context: common.Context): Promise<
       try {
         await formProvider.updateForm(info.formId,
           formBindingData.createFormBindingData({
-            'busy': true, 'reconnecting': true, 'connected': false, 'dropped': true
+            'busy': true, 'reconnecting': true, 'checking': false, 'connected': false, 'dropped': true
           }));
       } catch (error) {
         hilog.warn(0x0000, TAG, '推送恢复中失败 %{public}s: %{public}s',

@@ -14,7 +14,7 @@
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 
 const TAG = '[BackgroundKeeper]';
 
@@ -153,7 +153,26 @@ class BackgroundKeeper {
    * ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM 且要用户授权。
    * 任何一步不通过都返回 false，由调用方回退到 dataTransfer。
    */
+  /**
+   * compileSdk 26 / compatibleSdk 23 的显式降级策略：
+   * ContinuousTaskRequest 自 API 21 起可用、checkSpecialScenarioAuth 自 API 22 起可用；
+   * 低于 22 的系统不进入这条分支，直接走 dataTransfer 旧接口。
+   * 22+ 仍可能因缺少 ACL 权限而不可用，由 trySpecialScenario 探测后回退。
+   */
+  private supportsSpecialScenario(): boolean {
+    try {
+      // apiAvailable 自 API 26 才提供，compatibleSdk 23 上执行会抛异常；sdkApiVersion 足以判断 API 22+。
+      return deviceInfo.sdkApiVersion >= 22;
+    } catch (error) {
+      return false;
+    }
+  }
+
   private async trySpecialScenario(context: common.Context, agent: WantAgent): Promise<boolean> {
+    if (!this.supportsSpecialScenario()) {
+      console.info(TAG, '当前系统低于 API 22，不探测特殊场景长时任务，直接使用 dataTransfer');
+      return false;
+    }
     try {
       const request = new backgroundTaskManager.ContinuousTaskRequest();
       request.backgroundTaskModes = [

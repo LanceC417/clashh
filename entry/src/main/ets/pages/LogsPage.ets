@@ -53,7 +53,7 @@ export struct LogsPage {
   colorForLevel(level: string): ResourceColor {
     if (level === 'error') return $r('app.color.error');
     if (level === 'warning') return $r('app.color.warning');
-    if (level === 'debug') return $r('app.color.text_tertiary');
+    if (level === 'debug') return $r('app.color.text_secondary');
     return $r('app.color.text_primary');
   }
 
@@ -151,7 +151,7 @@ export struct LogsPage {
         if (this.items.length > 0) {
           Row() {
             Text(`共 ${this.items.length} 条日志`)
-              .fontSize(12).fontColor($r('app.color.text_tertiary')).layoutWeight(1)
+              .fontSize(12).fontColor($r('app.color.text_secondary')).layoutWeight(1)
             Button('清空日志', { type: ButtonType.Normal })
               .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).onClick(() => { this.items = []; })
           }.width('100%').padding({ left: 12, right: 12 })
@@ -159,7 +159,7 @@ export struct LogsPage {
         if (this.filteredItems().length === 0) {
           Column() {
             Text(this.client.getState() === ClashClientState.Connected ? '暂无日志' : '内核未连接')
-              .fontSize(14).fontColor($r('app.color.text_tertiary'))
+              .fontSize(14).fontColor($r('app.color.text_secondary'))
           }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
         } else {
           List({ space: 4 }) {
@@ -167,7 +167,7 @@ export struct LogsPage {
               ListItem() {
                 Row({ space: 8 }) {
                   Text(item.level.toUpperCase()).fontSize(10).fontColor(this.colorForLevel(item.level)).width(56)
-                  Text(item.time).fontSize(11).fontColor($r('app.color.text_tertiary')).width(64)
+                  Text(item.time).fontSize(11).fontColor($r('app.color.text_secondary')).width(64)
                   Text(this.displayPayload(item)).fontSize(12).layoutWeight(1).fontColor(this.colorForLevel(item.level))
                 }.padding({ left: 12, right: 12, top: 6, bottom: 6 }).width('100%')
               }

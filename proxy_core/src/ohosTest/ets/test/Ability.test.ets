@@ -1,6 +1,7 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { isProxyGroup, ProxyType } from '../../../main/ets/models/Proxy';
-import { RpcMethod, RPC_EOF } from '../../../main/ets/core/RpcProtocol';
+import { RpcMethod } from '../../../main/ets/core/RpcProtocol';
+import { RPC_FRAME_DELIMITER } from '../../../main/ets/core/RpcFraming';
 
 export default function proxyContractAbilityTest() {
   describe('ProxyContractAbility', () => {
@@ -10,7 +11,7 @@ export default function proxyContractAbilityTest() {
     });
 
     it('keepsFrameAndMethodStable', 0, () => {
-      expect(RPC_EOF).assertEqual('EOF');
+      expect(RPC_FRAME_DELIMITER).assertEqual(0x0A);
       expect(RpcMethod.StartClash).assertEqual(13);
     });
   });

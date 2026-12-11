@@ -1,9 +1,12 @@
+import { waitForNetworkEvidence } from '../service/VpnPresence';
 // ClashVpnAbility：系统 VPN 扩展与 mihomo 内核的宿主进程。
 
 import { VpnExtensionAbility, socket } from '@kit.NetworkKit';
 import { Want, common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { parseYaml } from '../utils/YamlParser';
+import { VpnMutationQueue } from '../service/VpnMutationQueue';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { pushVpnGoneToForms } from '../service/CardDisconnectPush';
 import { applyDomesticDirectRules } from '../service/DomesticDirectRules';
@@ -15,17 +18,20 @@ import {
   RpcMethod,
   RpcRequest,
   RpcResult,
-  RPC_EOF,
   SESSION_ANCHOR_VERSION,
   SessionAnchor
 } from 'proxy_core';
 import {
   initClash,
+  installSocketProtection,
+  pauseSocketProtection,
+  completeSocketProtection,
   startTun,
+  getTunStartupStatus,
+  getTunDiagnostics,
   stopTun,
   startListener,
   stopListener,
-  setFdMap,
   validateConfig,
   updateConfig,
   getTraffic,
@@ -39,6 +45,7 @@ import {
   closeConnection,
   getExternalProviders,
   getVpnOptions,
+  getVersion,
   getMemory,
   getRequestList,
   clearRequestList,
@@ -92,6 +99,10 @@ interface ProxiesEnvelope {
   mode: string;
 }
 
+interface CoreVersionResponse {
+  version: string;
+}
+
 interface RuntimeResponse {
   milliseconds: number;
 }
@@ -139,7 +150,7 @@ interface GeoResource {
 function defaultTunConfig(): Record<string, Object> {
   const tun: Record<string, Object> = {};
   tun['enable'] = true;
-  tun['stack'] = 'Mixed';
+  tun['stack'] = 'gVisor';
   tun['dns-hijack'] = ['any:53', 'tcp://any:53'];
   // 路由与网卡由鸿蒙 VpnExtension 管理，内核不要再自己接管。
   tun['auto-route'] = false;
@@ -249,8 +260,9 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
 
 /** 在 VPN 扩展进程内直接分发 RPC 到 Go NAPI，避免重复的第二层 Unix Socket。 */
 class ClashVpnServiceImpl extends ClashVpnService {
-  private buffers: Map<number, string> = new Map();
   private coreInitialized: boolean = false;
+  private coreVersion: string = 'mihomo（版本未确认）';
+  private readonly mutationQueue: VpnMutationQueue = new VpnMutationQueue();
   private running: boolean = false;
   private startedAt: number = 0;
   private trafficSessionAnchor: SessionAnchor | null = null;
@@ -280,7 +292,14 @@ class ClashVpnServiceImpl extends ClashVpnService {
     if (!this.coreInitialized) {
       throw new Error('mihomo 内核初始化失败');
     }
-    AppState.setCoreVersion('mihomo · ClashBox core');
+    // 互审后已不再捆绑旧内核；显示实际 NAPI 返回的构建标识。
+    try {
+      const native = JSON.parse(getVersion()) as CoreVersionResponse;
+      if (typeof native.version === 'string' && native.version.length > 0) {
+        this.coreVersion = 'mihomo · ' + native.version;
+      }
+    } catch (_) {}
+    AppState.setCoreVersion(this.coreVersion);
     console.info(TAG, 'mihomo 内核初始化成功');
   }
 
@@ -316,24 +335,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
   }
 
-  async onRemoteMessageRequest(client: socket.LocalSocketConnection,
-    message: socket.LocalSocketMessageInfo): Promise<void> {
-    const chunk = this.decoder.decodeToString(new Uint8Array(message.message));
-    let buffer = (this.buffers.get(client.clientId) ?? '') + chunk;
-    let separator = buffer.indexOf(RPC_EOF);
-    while (separator >= 0) {
-      const raw = buffer.substring(0, separator);
-      buffer = buffer.substring(separator + RPC_EOF.length);
-      if (raw.length > 0) {
-        await this.handleRawRequest(client, raw);
-      }
-      separator = buffer.indexOf(RPC_EOF);
-    }
-    this.buffers.set(client.clientId, buffer);
-  }
-
   override async stopVpn(): Promise<void> {
     stopLog();
+    pauseSocketProtection(false);
     if (this.running) {
       this.captureMonthlyTraffic();
       stopTun();
@@ -349,6 +353,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
       AppState.setCoreRunning(false);
     }
     await super.stopVpn();
+    await this.clearProtectionIfVpnGone();
     await this.monthlyTraffic.flush();
   }
 
@@ -396,27 +401,47 @@ class ClashVpnServiceImpl extends ClashVpnService {
     return JSON.stringify(sample);
   }
 
-  private async handleRawRequest(client: socket.LocalSocketConnection, raw: string): Promise<void> {
-    let request: RpcRequest;
-    try {
-      request = JSON.parse(raw) as RpcRequest;
-    } catch (error) {
-      await this.sendClient(client, {
-        key: 0,
-        method: RpcMethod.QueryTunnelState,
-        error: 'RPC 请求格式错误: ' + (error as Error).message
-      });
-      return;
+  private async clearProtectionIfVpnGone(): Promise<void> {
+    const gone = await waitForNetworkEvidence(async (): Promise<boolean | null> => {
+      const active = await isOwnVpnActive();
+      return active === null ? null : !active;
+    }, 350, 100);
+    if (gone) {
+      pauseSocketProtection(true);
     }
+  }
 
+  /**
+   * 单帧 RPC 分发：分帧、半包/粘包、并发上限与错误帧由 ClashVpnService 基类统一处理。
+   */
+  override async handleFrame(client: socket.LocalSocketConnection, request: RpcRequest): Promise<void> {
     const result: RpcResult = { key: request.key, method: request.method };
     try {
-      result.result = await this.dispatch(client, request);
+      if (this.isTrafficMutation(request.method)) {
+        result.result = await this.mutationQueue.run((): Promise<string> => this.dispatch(client, request));
+      } else {
+        result.result = await this.dispatch(client, request);
+      }
     } catch (error) {
       result.error = (error as Error).message;
       console.error(TAG, 'RPC ' + RpcMethod[request.method] + ' 失败: ' + result.error);
     }
     await this.sendClient(client, result);
+  }
+  private isTrafficMutation(method: RpcMethod): boolean {
+    // Load、DNS 和设置共用 this.optionState / loadedProfileId。节点切换也必须
+    // 等配置应用完成，否则会改到上一份代理组。测速和状态查询不排队。
+    switch (method) {
+      case RpcMethod.Load:
+      case RpcMethod.StartClash:
+      case RpcMethod.StopClash:
+      case RpcMethod.SetOptionState:
+      case RpcMethod.SetSystemDns:
+      case RpcMethod.ChangeProxy:
+        return true;
+      default:
+        return false;
+    }
   }
 
   private async dispatch(client: socket.LocalSocketConnection, request: RpcRequest): Promise<string> {
@@ -503,7 +528,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
             options.domesticDirect !== undefined);
         if (shouldReload) {
           await this.loadProfile(this.loadedProfileId);
-        } else if (this.coreInitialized && options.dns) {
+        } else if (this.coreInitialized && options.dns !== undefined) {
           await updateDns(options.dns);
         }
         return '{"status":"ok"}';
@@ -515,10 +540,14 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.RegisterOnMessage:
         return '{"status":"ok"}';
       case RpcMethod.SetSystemDns:
-        await updateDns(this.stringParam(request, 0, 'DNS'));
+        const dnsOverride = request.params[0];
+        if (typeof dnsOverride !== 'string') {
+          throw new Error('DNS 必须是字符串');
+        }
+        await updateDns(dnsOverride);
         return '{"status":"ok"}';
       case RpcMethod.GetVersion:
-        return '{"version":"mihomo · ClashBox core"}';
+        return JSON.stringify({ version: this.coreVersion } as CoreVersionResponse);
       case RpcMethod.GetMemory:
         return await getMemory();
       case RpcMethod.GetRequestList:
@@ -557,29 +586,52 @@ class ClashVpnServiceImpl extends ClashVpnService {
       await this.stopVpn();
     }
     const t0 = Date.now();
+    // Arm the fail-closed gate before creating the system VPN. Each callback
+    // carries a duplicate FD scoped to this socket, not a reusable raw FD.
+    if (installSocketProtection((id: number, fd: number): void => {
+      void this.confirmSocketProtection(id, fd);
+    }) !== true) {
+      throw new Error('无法启用出站保护（TUN-PROTECT）');
+    }
     const tunFd = await this.getTunFd();
     console.info(TAG, '[timing] start.getTunFd +' + String(Date.now() - t0) + 'ms');
     if (tunFd < 0) {
+      pauseSocketProtection(false);
+      await this.clearProtectionIfVpnGone();
       throw new Error('无法创建系统 VPN 虚拟网卡');
     }
     try {
-      await this.protectProcess();
+      // The OS binds this extension's outgoing traffic outside its own VPN.
+      // Fail closed before any listener/TUN start if that guarantee is absent.
+      try {
+        await this.protectProcess();
+      } catch (_) {
+        throw new Error('系统未能保护 VPN 扩展的出站连接（TUN-PROTECT），未连接');
+      }
       // Capture the starting core counters before either listener or TUN can handle a packet.
       await this.monthlyTraffic.load();
       const startingCounters = this.readNativeConnectionCounters();
       this.monthlyTraffic.begin(this.monthlyAppliedProfileId, startingCounters, Date.now());
-      startListener();
-      startTun(tunFd, (id: number, fd: number) => {
-        this.protect(fd).then(() => {
-          setFdMap(id);
-        }).catch((error: Error) => {
-          console.error(TAG, '保护内核出站 socket 失败: id=' + id + ', ' + error.message);
-        });
-      });
+      if (startListener() !== true) {
+        throw new Error('内核代理监听器没有启动');
+      }
+      const tunnelStarted: boolean = startTun(tunFd);
+      if (tunnelStarted !== true) {
+        throw new Error('内核未能接管 VPN 隧道');
+      }
+      await this.waitForNativeTunnel();
       this.running = true;
       this.startedAt = Date.now();
       this.lastMonthlyObservation = 0;
+      let lastTunDiagnosis: string = '';
       this.monthlyTimer = setInterval(() => {
+        // The native observation expires after two minutes. No address, DNS
+        // name, destination, profile, or payload is included in this event.
+        const diagnosis: string = getTunDiagnostics();
+        if (diagnosis.length > 0 && lastTunDiagnosis !== diagnosis) {
+          lastTunDiagnosis = diagnosis;
+          hilog.info(0xD001, 'ClashHTunDiag', '%{public}s', diagnosis);
+        }
         // No duplicate native query when the foreground already samples the same counter.
         if (Date.now() - this.lastMonthlyObservation >= 1000) this.captureMonthlyTraffic();
       }, 1000);
@@ -590,9 +642,51 @@ class ClashVpnServiceImpl extends ClashVpnService {
       await this.writeSessionAnchor(startingCounters);
       return JSON.stringify({ status: 'ok', running: true });
     } catch (error) {
+      pauseSocketProtection(false);
+      try { stopTun(); } catch (_) {}
+      try { stopListener(); } catch (_) {}
+      this.running = false;
+      this.startedAt = 0;
+      if (this.monthlyTimer >= 0) {
+        clearInterval(this.monthlyTimer);
+        this.monthlyTimer = -1;
+      }
+      this.trafficSessionAnchor = null;
+      AppState.setCoreRunning(false);
       await super.stopVpn();
+      await this.clearProtectionIfVpnGone();
       throw new Error((error as Error).message);
     }
+  }
+
+  private async confirmSocketProtection(id: number, fd: number): Promise<void> {
+    let confirmed: boolean = false;
+    try {
+      await this.protect(fd);
+      confirmed = true;
+    } catch (_) {
+      // No raw FD or endpoint data goes to logs; native denies the dial.
+    } finally {
+      completeSocketProtection(id, confirmed);
+    }
+  }
+
+  private async waitForNativeTunnel(): Promise<void> {
+    const deadline: number = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const state: string = getTunStartupStatus();
+      if (state === 'ready') return;
+      if (state === 'idle') {
+        throw new Error('内核转发隧道未启动（TUN-IDLE），未连接');
+      }
+      if (state === 'failed' || state.startsWith('failed:')) {
+        const nativeCode: string = state.slice('failed:'.length);
+        const code: string = /^TUN-[A-Z]+$/.test(nativeCode) ? nativeCode : 'TUN-START';
+        throw new Error('内核未能创建转发隧道（' + code + '），未连接');
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error('内核转发隧道启动超时');
   }
 
   /**
@@ -669,14 +763,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
     lap('parseYaml');
     // 参考内核并不导出 setState，运行参数应在加载配置时合并，
     // 避免 VPN 扩展因引用不存在的 NAPI 函数而整个加载失败。
-    let appliedMode = typeof rawConfig['mode'] === 'string' ? String(rawConfig['mode']).toLowerCase() : 'rule';
+    let appliedMode = (this.optionState.mode || String(rawConfig['mode'] ?? '')).trim().toLowerCase();
     if (appliedMode !== 'rule' && appliedMode !== 'global' && appliedMode !== 'direct') {
       appliedMode = 'rule';
     }
-    if (this.optionState.mode) {
-      rawConfig['mode'] = this.optionState.mode;
-      appliedMode = this.optionState.mode;
-    }
+    // Always send exactly the mode used for rule composition and shown to the UI.
+    rawConfig['mode'] = appliedMode;
     if (this.optionState.mixedPort && this.optionState.mixedPort >= 1024 && this.optionState.mixedPort <= 65535) {
       rawConfig['mixed-port'] = this.optionState.mixedPort;
     }
@@ -701,7 +793,11 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
 
     // TUN 字段被内核无条件覆盖，必须每次都完整下发。
-    rawConfig['tun'] = withDefaults(rawConfig['tun'], defaultTunConfig());
+    const tunConfig = withDefaults(rawConfig['tun'], defaultTunConfig());
+    // A subscription can describe a desktop TUN. On HarmonyOS the protected
+    // extension process must not rely on Mixed/System's OS TCP relay.
+    tunConfig['stack'] = 'gVisor';
+    rawConfig['tun'] = tunConfig;
     // DNS 只有在“开启 + 配了 nameserver”时才算可用。
     // 机场订阅常见 dns.enable: false（本例就是），此时内核退回系统解析器；
     // 鸿蒙 VPN 扩展进程里的系统解析不可靠，而 TUN 又把 53 端口整个劫持给内核，
@@ -777,7 +873,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
       this.monthlyTraffic.begin(profileId, baseline, at);
       this.monthlySwitchingProfile = false;
     }
-    if (this.optionState.dns) {
+    if (this.optionState.dns !== undefined) {
       await updateDns(this.optionState.dns);
     }
     this.currentMode = appliedMode;

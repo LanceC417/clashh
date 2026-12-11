@@ -1,3 +1,5 @@
+//go:build ohos && cgo
+
 // hub.go：内核功能处理器
 // 每个 handle* 函数对应一个 NAPI 导出或 RPC 方法
 package main
@@ -5,9 +7,9 @@ package main
 import (
 	"clashh/core/state"
 	tuncore "clashh/core/tun"
+	"clashh/core/tunprobe"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -15,10 +17,12 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/config"
-	"github.com/metacubex/mihomo/constant"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/listener/sing_tun"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
@@ -42,34 +46,38 @@ func handleInitClash(homeDirStr string) bool {
 
 // handleValidateConfig：校验配置
 func handleValidateConfig(bytes []byte) string {
-	// 解析并校验 YAML 配置
 	_, err := config.Parse(bytes)
-	if err != nil {
-		return fmt.Sprintf(`{"status":"invalid","error":%q}`, err.Error())
-	}
-	return `{"status":"valid"}`
+	return validateConfigResult(err)
 }
 
 // handleUpdateConfig：更新配置并重载内核
 func handleUpdateConfig(bytes []byte) string {
 	var params GenerateConfigParams
 	if err := json.Unmarshal(bytes, &params); err != nil {
-		return fmt.Sprintf(`{"status":"invalid","error":%q}`, err.Error())
+		return updateConfigResult(err)
 	}
 
-	raw := params.Config
+	raw, err := decodeRuntimeRawConfig(params.Config)
+	if err != nil {
+		return updateConfigResult(err)
+	}
 	raw.Tun.Enable = true
 	raw.Tun.AutoRoute = false
 	raw.Tun.AutoDetectInterface = false
 
-	if err := applyConfig(&raw); err != nil {
-		return fmt.Sprintf(`{"status":"invalid","error":%q}`, err.Error())
+	// Apply this profile's explicit choices independently of the optional global cache.
+	if err := applyConfigWithSelections(&raw, params.Params.SelectedMap); err != nil {
+		return updateConfigResult(err)
 	}
-	return `{"status":"valid"}`
+	if params.ProfileId != "" {
+		state.CurrentState.CurrentProfileName = params.ProfileId
+	}
+	return updateConfigResult(nil)
 }
 
 // handleShutdown：关闭内核
 func handleShutdown() bool {
+	handleStopListener()
 	StopTun()
 	executor.Shutdown()
 	isInit = false
@@ -86,44 +94,106 @@ func handleForceGc() {
 // ---------------------------------------------------------------------------
 
 // tunListener：当前 TUN 监听器
-var tunListener *sing_tun.Listener
+var (
+	tunListener     *sing_tun.Listener
+	tunGeneration   int64
+	tunStartupState = "idle"
+)
 
-// StartTUN：启动 TUN 隧道
-func StartTUN(fd int) bool {
+// TunStartupStatus distinguishes a queued native start from a usable listener.
+func TunStartupStatus() string {
 	tunLock.Lock()
 	defer tunLock.Unlock()
+	return tunStartupState
+}
 
-	// 启动 TUN
-	listener, err := tuncore.Start(fd, "tun0", constant.TunSystem, []string{})
-	if err != nil {
-		log.Errorln("启动 TUN 失败: %v", err)
+// StartTUN attaches the already-protected HarmonyOS extension process to
+// the OS-owned VPN interface. Generation rejects a listener started after stop.
+func StartTUN(fd int) bool {
+	if fd <= 0 {
+		log.Warnln("TUN fd 无效(%d)，拒绝启动 TUN", fd)
 		return false
 	}
-	tunListener = listener
-	state.CurrentState.TunIp = state.DefaultIpv4Address
-	log.Infoln("TUN 隧道已启动，fd=%d", fd)
+
+	tunLock.Lock()
+	tunGeneration++
+	generation := tunGeneration
+	tunStartupState = "starting"
+	cfg := getCurrentConfig()
+	if cfg != nil && cfg.DNS.EnhancedMode == C.DNSFakeIP {
+		tunprobe.BeginWithFakeRanges(cfg.DNS.FakeIPRange, cfg.DNS.FakeIPRange6)
+	} else {
+		tunprobe.Begin()
+	}
+	tunLock.Unlock()
+
+	StartKeepalive()
+
+	options := LC.Tun{}
+	if cfg != nil {
+		options = cfg.General.Tun
+	}
+	log.Infoln("TUN 启动参数: device=%s stack=%s dnsHijack=%v mtu=%d", options.Device, options.Stack, options.DNSHijack, options.MTU)
+
+	go func() {
+		tun, err := tuncore.Start(fd, options)
+		if err != nil {
+			log.Errorln("启动 TUN 失败: %v", err)
+			tunLock.Lock()
+			if tunGeneration == generation {
+				StopKeepalive()
+				tunStartupState = "failed:" + tunStartupFailureCode(err)
+			}
+			tunLock.Unlock()
+			return
+		}
+
+		tunLock.Lock()
+		if tunGeneration != generation {
+			tunLock.Unlock()
+			_ = tun.Close()
+			log.Warnln("TUN 启动完成时已停止，释放 fd=%d", fd)
+			return
+		}
+		tunListener = tun
+		tunStartupState = "ready"
+		state.CurrentState.TunIp = state.DefaultIpv4Address
+		tunLock.Unlock()
+		log.Infoln("TUN 隧道已启动，fd=%d", fd)
+	}()
 	return true
 }
 
 // StopTun：停止 TUN 隧道
 func StopTun() {
 	tunLock.Lock()
-	defer tunLock.Unlock()
-	if tunListener != nil {
-		_ = tunListener.Close()
-		tunListener = nil
+	tunGeneration++
+	listener := tunListener
+	tunListener = nil
+	tunStartupState = "idle"
+	tunprobe.Clear()
+	tunLock.Unlock()
+
+	StopKeepalive()
+
+	if listener != nil {
+		_ = listener.Close()
 		log.Infoln("TUN 隧道已停止")
 	}
 }
 
 // GetVpnOptions：获取 VPN 选项（供 UI 配置系统 VPN）
 func GetVpnOptions() string {
+	mtu := 1400
+	if cfg := getCurrentConfig(); cfg != nil && cfg.General.Tun.MTU > 0 {
+		mtu = int(cfg.General.Tun.MTU)
+	}
 	options := map[string]any{
 		"enable":      true,
 		"ipv4Address": state.DefaultIpv4Address,
 		"dnsServer":   state.GetDnsServerAddress(),
 		"ipv6":        state.CurrentState.Ipv6,
-		"mtu":         1400,
+		"mtu":         mtu,
 		"routes":      []string{"0.0.0.0/0"},
 	}
 	data, _ := json.Marshal(options)
@@ -144,63 +214,74 @@ func handleGetProxies() string {
 	return string(data)
 }
 
-// handleChangeProxy：切换代理节点
+// handleChangeProxy：切换代理节点。
+// 成功必须返回空字符串、失败返回错误文本：App 以“返回值非空”判定失败。
 func handleChangeProxy(data string, fn func(string)) {
 	var params ChangeProxyParams
 	if err := json.Unmarshal([]byte(data), &params); err != nil ||
 		params.GroupName == nil || params.ProxyName == nil {
-		fn(`{"status":"invalid","error":"参数错误"}`)
+		fn(changeProxyError("参数错误"))
 		return
 	}
-	// 切换代理组节点
+	applyLock.Lock()
+	defer applyLock.Unlock()
 	proxy := tunnel.Proxies()[*params.GroupName]
 	if proxy == nil {
-		fn(fmt.Sprintf(`{"status":"invalid","error":%q}`, "代理组不存在: "+*params.GroupName))
+		fn(changeProxyError("代理组不存在: " + *params.GroupName))
 		return
 	}
 	selector, ok := proxy.Adapter().(outboundgroup.SelectAble)
 	if !ok {
-		fn(fmt.Sprintf(`{"status":"invalid","error":%q}`, "不是可切换的代理组: "+*params.GroupName))
+		fn(changeProxyError("不是可切换的代理组: " + *params.GroupName))
 		return
 	}
 	if err := selector.Set(*params.ProxyName); err != nil {
-		fn(fmt.Sprintf(`{"status":"invalid","error":%q}`, err.Error()))
+		fn(changeProxyError(err.Error()))
 		return
 	}
-	fn(`{"status":"ok"}`)
+	// 与公开 mihomo 的 API 路由一致：持久化选择，配置重载后仍保持该节点。
+	// A DNS-only rebuild must retain a choice just made while connected.
+	if lastAppliedSelections == nil {
+		lastAppliedSelections = make(map[string]string)
+	}
+	lastAppliedSelections[*params.GroupName] = *params.ProxyName
+	cachefile.Cache().SetSelected(*params.GroupName, *params.ProxyName)
+	fn(changeProxySuccess())
 }
 
 // handleAsyncTestDelay：延迟测试
 func handleAsyncTestDelay(data string, fn func(string)) {
 	var params TestDelayParams
 	if err := json.Unmarshal([]byte(data), &params); err != nil {
-		fn(`{"delay":-1}`)
+		fn(delayResult(-1))
 		return
 	}
 	proxy := tunnel.Proxies()[params.ProxyName]
 	if proxy == nil {
-		fn(`{"delay":-1}`)
+		fn(delayResult(-1))
 		return
 	}
 	url := params.TestUrl
 	if url == "" {
 		url = "http://www.gstatic.com/generate_204"
 	}
-	// 之前用 context.Background() 拨号，params.Timeout 形同虚设：
-	// 不可达节点会一直卡到内核默认拨号超时，批量测速时整组看起来像卡死。
+	// 参数边界：忽略非正值，最长 30s，避免不可达节点占住测速通道。
 	timeout := time.Duration(params.Timeout) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 5 * time.Second
+	}
+	if timeout > 30*time.Second {
+		timeout = 30 * time.Second
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		delay, err := proxy.URLTest(ctx, url, nil)
 		if err != nil {
-			fn(`{"delay":-1}`)
+			fn(delayResult(-1))
 			return
 		}
-		fn(fmt.Sprintf(`{"delay":%d}`, delay))
+		fn(delayResult(int(delay)))
 	}()
 }
 
@@ -269,16 +350,23 @@ func handleGetExternalProviders() string {
 // 日志
 // ---------------------------------------------------------------------------
 
-// logCallback：日志回调
-var logCallback func(value string)
-
 const maxRequestList = 1000
 
-var requestList []statistic.Tracker
-var requestLock sync.RWMutex
+var (
+	logCallback     func(value string)
+	logCallbackLock sync.Mutex
+	logSubscription <-chan log.Event
+
+	requestList []statistic.Tracker
+	requestLock sync.RWMutex
+)
 
 func init() {
 	statistic.DefaultRequestNotify = func(tracker statistic.Tracker) {
+		if info := tracker.Info(); info != nil && info.Metadata != nil && info.Metadata.Type == C.TUN {
+			tcp := info.Metadata.NetWork == C.TCP
+			tunprobe.Established(tcp, info.Metadata.DstPort)
+		}
 		requestLock.Lock()
 		defer requestLock.Unlock()
 		requestList = append(requestList, tracker)
@@ -288,15 +376,73 @@ func init() {
 	}
 }
 
-// handleStartLog：注册日志回调
+// Only sample the request list the app already maintains, limiting counts to
+// the active diagnostic window and TUN flows, without retaining any new metadata.
+func sampleTunPayload(since time.Time) (totals tunprobe.PayloadTotals) {
+	requestLock.RLock()
+	defer requestLock.RUnlock()
+	for _, tracker := range requestList {
+		info := tracker.Info()
+		if info == nil || info.Metadata == nil || info.Metadata.Type != C.TUN || info.Start.Before(since) {
+			continue
+		}
+		u, d := info.UploadTotal.Load(), info.DownloadTotal.Load()
+		var up, down uint64
+		if u > 0 {
+			up = uint64(u)
+		}
+		if d > 0 {
+			down = uint64(d)
+		}
+		if info.Metadata.NetWork == C.TCP {
+			totals.TCPUp += up
+			totals.TCPDown += down
+			leaf := info.Chain.Last()
+			totals.TCPRoutes.Observe(leaf)
+			totals.TCPDirectRules.Observe(leaf, len(info.Chain), info.Rule)
+			if down > 0 {
+				totals.TCPRoutesWithResponse.Observe(leaf)
+			}
+		} else {
+			totals.UDPUp += up
+			totals.UDPDown += down
+		}
+		totals.Samples++
+	}
+	return
+}
+
+// handleStartLog：注册日志回调并真正订阅 mihomo 日志事件。
 func handleStartLog(fn func(value string)) {
+	logCallbackLock.Lock()
 	logCallback = fn
+	old := logSubscription
+	logSubscription = log.Subscribe()
+	sub := logSubscription
+	logCallbackLock.Unlock()
+
+	if old != nil {
+		log.UnSubscribe(old)
+	}
+	go func(events <-chan log.Event) {
+		for event := range events {
+			logObserver(event.LogLevel, event.Payload)
+		}
+	}(sub)
 	log.Infoln("日志回调已注册")
 }
 
-// handleStopLog：停止日志回调
+// handleStopLog：停止日志回调并取消订阅
 func handleStopLog() {
+	logCallbackLock.Lock()
+	sub := logSubscription
+	logSubscription = nil
 	logCallback = nil
+	logCallbackLock.Unlock()
+
+	if sub != nil {
+		log.UnSubscribe(sub)
+	}
 }
 
 func handleGetRequestList() string {
@@ -312,9 +458,12 @@ func handleClearRequestList() {
 	requestLock.Unlock()
 }
 
-// logObserver：日志观察者（供 mihomo log 库回调）
+// logObserver：把 mihomo 日志事件转成 App 可解析的 JSON
 func logObserver(level log.LogLevel, payload string) {
-	if logCallback == nil {
+	logCallbackLock.Lock()
+	callback := logCallback
+	logCallbackLock.Unlock()
+	if callback == nil {
 		return
 	}
 	msg := Message{
@@ -322,14 +471,14 @@ func logObserver(level log.LogLevel, payload string) {
 		Payload: payload,
 	}
 	data, _ := json.Marshal(msg)
-	logCallback(string(data))
+	callback(string(data))
 }
 
 // handleGetMemory：获取内存占用
 func handleGetMemory(fn func(value string)) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	fn(fmt.Sprintf(`{"inuse":%.1f}`, float64(m.Alloc)/(1024*1024)))
+	fn(memoryResult(m.Alloc))
 }
 
 // 全局锁

@@ -246,7 +246,7 @@ export struct HomeProxySection {
       Column() {
         Text(this.modeHint())
           .fontSize(11)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
           .width('100%')
           .padding({ left: 16, right: 16, top: 14 })
 
@@ -254,7 +254,7 @@ export struct HomeProxySection {
         Row({ space: 8 }) {
           Text($r('app.string.home_profile'))
             .fontSize(12)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
           Text(this.currentProfile || $r('app.string.home_no_profile'))
             .fontSize(13)
             .layoutWeight(1)
@@ -263,7 +263,7 @@ export struct HomeProxySection {
             .fontColor($r('app.color.text_secondary'))
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(14)
-            .fontColor([$r('app.color.text_tertiary')])
+            .fontColor([$r('app.color.text_secondary')])
         }
         .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 })
         .onClick(() => this.onGoConfig())
@@ -274,7 +274,7 @@ export struct HomeProxySection {
             LoadingProgress().width(20).height(20)
             Text($r('app.string.home_proxy_loading'))
               .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
+              .fontColor($r('app.color.text_secondary'))
           }
           .padding(16)
           .width('100%')
@@ -283,7 +283,7 @@ export struct HomeProxySection {
           Column({ space: 10 }) {
             Text(this.waitingForCore ? $r('app.string.home_proxy_waiting') : $r('app.string.home_proxy_load_failed'))
               .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
+              .fontColor($r('app.color.text_secondary'))
               .textAlign(TextAlign.Center)
             Button($r('app.string.home_proxy_retry'))
               .height(32)
@@ -298,7 +298,7 @@ export struct HomeProxySection {
           Column({ space: 10 }) {
             Text($r('app.string.home_no_profile'))
               .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
+              .fontColor($r('app.color.text_secondary'))
             Button($r('app.string.home_go_config'))
               .height(34)
               .fontSize(13)
@@ -312,7 +312,7 @@ export struct HomeProxySection {
           Column({ space: 10 }) {
             Text($r('app.string.home_proxy_empty'))
               .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
+              .fontColor($r('app.color.text_secondary'))
           }
           .padding(16)
           .width('100%')
@@ -408,7 +408,7 @@ export struct HomeProxySection {
         // 展开箭头
         Text(this.expandedNames.includes(group.name) ? '▾' : '▸')
           .fontSize(14)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
           .margin({ left: 6 })
       }
       .width('100%')
@@ -467,14 +467,14 @@ export struct HomeProxySection {
   delayColor(name: string): ResourceColor {
     const state = this.delayState(name);
     if (state === 'unknown' || state === 'stale') {
-      return $r('app.color.text_tertiary');
+      return $r('app.color.text_secondary');
     }
     if (state === 'timeout') {
       return $r('app.color.error');
     }
     const delay = this.delayValue(name);
     if (delay === undefined) {
-      return $r('app.color.text_tertiary');
+      return $r('app.color.text_secondary');
     }
     if (delay <= DELAY_GOOD_MS) {
       return $r('app.color.success');

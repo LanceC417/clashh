@@ -23,25 +23,41 @@ CORE_DIR="$SCRIPT_DIR/core"
 source "$KERNEL_DIR/upstream.sh"
 
 if [ -e "$CORE_DIR" ] || [ -L "$CORE_DIR" ]; then
-  echo "==> core 已存在（$(readlink "$CORE_DIR" 2>/dev/null || echo 目录)），跳过"
-  exit 0
+  if [[ -f "$CORE_DIR/go.mod" ]] &&
+     grep -q "DefaultRequestNotify" "$CORE_DIR/tunnel/statistic/request_notify.go"; then
+    echo "==> core 已就绪，跳过"
+    exit 0
+  fi
+  echo "错误：现有 core 不完整或缺少补丁。请先将其移到别处保留，再重试；脚本不会覆盖现有源码。" >&2
+  exit 1
 fi
 
 if [ "${1:-clone}" = "local" ]; then
   echo "==> 软链接到仓库根的 mihomo/（请确认已包含 kernel/patches 的补丁）"
-  ln -sfn ../../../mihomo "$CORE_DIR"
+  if [[ ! -f "$ROOT_DIR/mihomo/go.mod" ]] ||
+     ! grep -q "DefaultRequestNotify" "$ROOT_DIR/mihomo/tunnel/statistic/request_notify.go"; then
+    echo "错误：本地 mihomo 不完整或缺少 RequestNotify 补丁。" >&2
+    exit 1
+  fi
+  ln -s ../../../mihomo "$CORE_DIR"
   exit 0
 fi
 
+# 在同一父目录内构建临时工作副本；失败时不留下会被重试误认的 core。
+STAGING_DIR="$(mktemp -d "$SCRIPT_DIR/.core-init.XXXXXX")"
+trap 'rm -rf -- "$STAGING_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 echo "==> 获取 mihomo $MIHOMO_BRANCH@$MIHOMO_COMMIT"
-git init -q "$CORE_DIR"
-git -C "$CORE_DIR" remote add origin "$MIHOMO_REPO"
-if ! git -C "$CORE_DIR" fetch -q --depth 1 origin "$MIHOMO_COMMIT"; then
+git init -q "$STAGING_DIR"
+git -C "$STAGING_DIR" remote add origin "$MIHOMO_REPO"
+if ! git -C "$STAGING_DIR" fetch -q --depth 1 origin "$MIHOMO_COMMIT"; then
   echo "==> 无法直接获取该提交，回退为获取分支"
-  git -C "$CORE_DIR" fetch -q origin "$MIHOMO_BRANCH"
-  git -C "$CORE_DIR" checkout -q "$MIHOMO_COMMIT"
+  git -C "$STAGING_DIR" fetch -q origin "$MIHOMO_BRANCH"
+  git -C "$STAGING_DIR" checkout -q "$MIHOMO_COMMIT"
 else
-  git -C "$CORE_DIR" checkout -q FETCH_HEAD
+  git -C "$STAGING_DIR" checkout -q FETCH_HEAD
 fi
 
 shopt -s nullglob
@@ -52,12 +68,15 @@ if [ "${#PATCHES[@]}" -eq 0 ]; then
 fi
 for patch_file in "${PATCHES[@]}"; do
   echo "==> 应用补丁 $(basename "$patch_file")"
-  git -C "$CORE_DIR" apply --whitespace=nowarn "$patch_file"
+  git -C "$STAGING_DIR" apply --whitespace=nowarn "$patch_file"
 done
 
-if ! grep -q "DefaultRequestNotify" "$CORE_DIR/tunnel/statistic/request_notify.go"; then
+if ! grep -q "DefaultRequestNotify" "$STAGING_DIR/tunnel/statistic/request_notify.go"; then
   echo "错误：补丁未生效，缺少 RequestNotify" >&2
   exit 1
 fi
+
+# 底层 rename 不会把暂存目录移进已存在的 core（mv 的目录语义）。
+python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$STAGING_DIR" "$CORE_DIR"
 
 echo "==> 内核源码就绪：$CORE_DIR"

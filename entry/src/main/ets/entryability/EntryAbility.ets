@@ -12,7 +12,7 @@ import {
 } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { connection, vpnExtension } from '@kit.NetworkKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { rpc } from '@kit.IPCKit';
 import { breakpointSystem } from '../common/breakpoint/BreakPointSystem';
@@ -83,10 +83,13 @@ export default class EntryAbility extends UIAbility {
       }
     });
     this.vpnNetConnection = undefined;
-    try {
-      this.vpnObserver?.offAuthorizationResult(this.vpnAuthCallback);
-    } catch (error) {
-      hilog.warn(0x0000, TAG, '注销 VPN 授权监听失败: %{public}s', (error as Error).message);
+    // 幂等释放：注册失败或低版本跳过时两个字段都是 undefined，这里直接跳过。
+    if (this.vpnObserver !== undefined && this.vpnAuthCallback !== undefined) {
+      try {
+        this.vpnObserver.offAuthorizationResult(this.vpnAuthCallback);
+      } catch (error) {
+        hilog.warn(0x0000, TAG, '注销 VPN 授权监听失败: %{public}s', (error as Error).message);
+      }
     }
     this.vpnObserver = undefined;
     this.vpnAuthCallback = undefined;
@@ -222,7 +225,24 @@ export default class EntryAbility extends UIAbility {
    * 从桌面卡片发起连接时用户可能在系统弹窗点「拒绝」，此时必须撤销连接意图，
    * 否则回到 App 会被自动恢复逻辑反复拉起，卡片也会一直停在错误状态。
    */
+  /** compileSdk 26 / compatibleSdk 23：新观察者只在 API 26+ 且能力可用时注册，失败即降级。 */
+  private supportsApi26(): boolean {
+    try {
+      return deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0');
+    } catch (error) {
+      return false;
+    }
+  }
+
   private registerVpnAuthorizationObserver(): void {
+    if (this.vpnObserver !== undefined) {
+      return;
+    }
+    // createVpnObserver 为 API 26 新增；最低兼容 API 23 的设备不注册，按无授权回调降级。
+    if (!this.supportsApi26()) {
+      hilog.info(0x0000, TAG, '当前系统低于 API 26，不注册 VPN 授权观察者（降级为无授权回调）');
+      return;
+    }
     try {
       const observer = vpnExtension.createVpnObserver();
       this.vpnAuthCallback = (granted: boolean): void => {

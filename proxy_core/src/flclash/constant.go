@@ -1,10 +1,11 @@
+//go:build ohos && cgo
+
 // constant.go：Go 侧参数结构定义
 package main
 
 import (
+	"encoding/json"
 	"time"
-
-	"github.com/metacubex/mihomo/config"
 )
 
 // ConfigExtendedParams：配置增强参数（来自 UI）
@@ -19,7 +20,7 @@ type ConfigExtendedParams struct {
 // GenerateConfigParams：生成配置参数
 type GenerateConfigParams struct {
 	ProfileId string               `json:"profile-id"`
-	Config    config.RawConfig     `json:"config"`
+	Config    json.RawMessage      `json:"config"`
 	Params    ConfigExtendedParams `json:"params"`
 }
 

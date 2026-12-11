@@ -3,11 +3,13 @@
 //   1. 创建 LocalSocketServer 监听 UI 客户端的连接
 //   2. 将 UI 的 RPC 请求转发给 Go 内核（flclash，通过 NAPI 或 Unix socket）
 //   3. 把内核返回结果回传给 UI
+//
+// 分帧不在本类做：ClashVpnService 基类统一按 RpcFraming（UTF-8 JSON + 单个 LF）
+// 解码半包/粘包并分发 handleFrame；本类只负责连接生命周期与 framing 状态清理。
 
 import { socket } from '@kit.NetworkKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
 import { ClashVpnService } from './ClashVpnService';
 
 /**
@@ -19,21 +21,18 @@ export class SocketProxyService {
   private server: socket.LocalSocketServer;
   /** 客户端连接池 */
   private clientPool: Map<number, socket.LocalSocketConnection> = new Map();
-  /** VPN 服务（负责 TUN fd 与内核启动） */
+  /** VPN 服务（负责 TUN fd、内核启动与 RPC 分帧处理） */
   private vpnService: ClashVpnService;
   /** 上下文 */
   private context: common.Context;
   /** socket 文件路径 */
   private socketPath: string = '';
-  /** 文本解码器（ArrayBuffer -> string） */
-  private decoder: util.TextDecoder;
 
   constructor(context: common.Context, vpnService: ClashVpnService) {
     this.context = context;
     this.vpnService = vpnService;
     this.server = socket.constructLocalSocketServerInstance();
     this.socketPath = `${context.filesDir}/ClashH.sock`;
-    this.decoder = util.TextDecoder.create('utf-8');
   }
 
   /**
@@ -59,6 +58,8 @@ export class SocketProxyService {
           client.off('message');
           client.off('close');
           this.clientPool.delete(client.clientId);
+          // 丢弃该连接的半包缓冲，避免 clientId 复用或重连时串帧。
+          this.vpnService.releaseClient(client.clientId);
         });
       });
       console.info('[SocketProxyService] 监听启动: ' + this.socketPath);
@@ -75,6 +76,7 @@ export class SocketProxyService {
     this.clientPool.forEach((client: socket.LocalSocketConnection) => {
       client.off('message');
       client.off('close');
+      this.vpnService.releaseClient(client.clientId);
       closeTasks.push(client.close().catch((error: Error) => {
         console.warn('[SocketProxyService] 关闭客户端连接失败: ' + error.message);
       }));

@@ -2,6 +2,11 @@
 
 > 参考 clash-verge-rev 的 `src/types/` 与 mihomo HTTP API 返回结构。
 
+**定位说明**：本文件是 UI 层的数据模型整理与参考，**不是稳定的 NAPI 或 RPC 契约**。
+NAPI 导出方法以 `proxy_core/src/main/cpp/types/` 下的 `.d.ts` 声明为准，RPC 协议见
+[protocol.md](protocol.md)。字段随实现调整；本文件未完整覆盖所有字段，全部字段也尚未在真机与
+全量真实数据上验证（只使用合成夹具/代码层检查），未列出的字段不表示不存在。
+
 ## Proxy / ProxyGroup
 
 ```typescript

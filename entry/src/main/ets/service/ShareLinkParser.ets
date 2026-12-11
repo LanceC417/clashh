@@ -27,6 +27,49 @@ export interface ShareLinkResult {
   firstName: string;
 }
 
+/**
+ * 单条分享链接的失败原因。
+ * line 从 1 开始（与输入行号一致）；scheme 为小写协议名，无法识别时为空串；
+ * 刻意不保存原始链接，避免密码、UUID、查询参数进入日志或界面。
+ */
+export interface ShareLinkError {
+  line: number;
+  scheme: string;
+  reason: string;
+}
+
+/** 分享链接批量转换失败：errors 逐条给出失败行与中文原因。 */
+export class ShareLinkConvertError extends Error {
+  readonly errors: ShareLinkError[];
+
+  constructor(errors: ShareLinkError[]) {
+    super(buildConvertMessage(errors));
+    this.name = 'ShareLinkConvertError';
+    this.errors = errors;
+  }
+}
+
+function buildConvertMessage(errors: ShareLinkError[]): string {
+  if (errors.length === 0) {
+    return '没有解析出可用的节点';
+  }
+  if (errors.length === 1 && errors[0].line === 0) {
+    return errors[0].reason;
+  }
+  const shown = errors.slice(0, 5);
+  const parts: string[] = [];
+  for (let i = 0; i < shown.length; i++) {
+    const item = shown[i];
+    const scheme = item.scheme.length > 0 ? item.scheme : '未知协议';
+    parts.push(`第 ${item.line} 条（${scheme}）：${item.reason}`);
+  }
+  let message = `有 ${errors.length} 条分享链接无法解析：` + parts.join('；');
+  if (errors.length > shown.length) {
+    message += `；等共 ${errors.length} 条`;
+  }
+  return message;
+}
+
 // ---------------------------------------------------------------------------
 // JSON 片段构造器
 // YAML 是 JSON 的超集，节点直接以 JSON 流式映射写入，可以完全绕开 YAML 转义问题。
@@ -738,6 +781,183 @@ function parseSsr(body: string, names: NameRegistry): JsonNode | undefined {
 }
 
 // ---------------------------------------------------------------------------
+// 逐条诊断：只校验必填字段/端口/协议，不生成节点，失败原因直接面向用户。
+// ---------------------------------------------------------------------------
+
+function describePortProblem(portText: string): string {
+  const value = portText.trim();
+  if (!/^[0-9]+$/.test(value)) {
+    return '端口无效（必须是 1-65535 之间的数字）';
+  }
+  const port = Number.parseInt(value, 10);
+  if (port < 1 || port > 65535) {
+    return '端口无效（必须是 1-65535 之间的数字）';
+  }
+  return '';
+}
+
+function describeHostProblem(host: string, field: string): string {
+  if (host.trim().length === 0) {
+    return `缺少主机地址（${field}）`;
+  }
+  for (let i = 0; i < host.length; i++) {
+    const ch = host.charAt(i);
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      return `主机地址包含空白字符（${field}）`;
+    }
+  }
+  return '';
+}
+
+/** 校验 URL 形式（scheme://[userinfo@]host[:port]...）的通用必填字段。 */
+function describeUrlFormProblem(line: string, scheme: string): string {
+  const link = parseShareLink(line);
+  if (link === undefined) {
+    return '链接格式错误（IPv6 地址缺少右方括号 ]）';
+  }
+  const hostProblem = describeHostProblem(link.host, 'host');
+  if (hostProblem.length > 0) {
+    return hostProblem;
+  }
+  const portOptional = scheme === 'hysteria2' || scheme === 'hy2';
+  if (link.port.length === 0) {
+    return portOptional ? '' : '缺少端口（port）';
+  }
+  const portProblem = describePortProblem(link.port);
+  if (portProblem.length > 0) {
+    return portProblem;
+  }
+  if (scheme === 'vless' && link.username.length === 0) {
+    return '缺少用户 ID（uuid）';
+  }
+  if (scheme === 'trojan' && link.username.length === 0) {
+    return '缺少密码（password）';
+  }
+  if (scheme === 'tuic' && link.username.length === 0) {
+    return '缺少认证信息（uuid/token）';
+  }
+  return '';
+}
+
+/** vmess 兼容 v2rayN 的 base64(JSON) 与 Xray 的 URL 形式。 */
+function describeVmessProblem(body: string): string {
+  const decoded = decodeBase64Text(body);
+  if (decoded !== undefined && decoded.indexOf('{') >= 0) {
+    let values: VmessJson;
+    try {
+      values = JSON.parse(decoded) as VmessJson;
+    } catch (error) {
+      return 'vmess 链接内容不是有效的 JSON';
+    }
+    const serverProblem = describeHostProblem(textOf(values.add), 'add');
+    if (serverProblem.length > 0) {
+      return serverProblem;
+    }
+    const portText = textOf(values.port).trim();
+    if (portText.length === 0) {
+      return '缺少端口（port）';
+    }
+    const portProblem = describePortProblem(portText);
+    if (portProblem.length > 0) {
+      return portProblem;
+    }
+    if (textOf(values.id).trim().length === 0) {
+      return '缺少用户 ID（id）';
+    }
+    return '';
+  }
+  return describeUrlFormProblem('vmess://' + body, 'vmess');
+}
+
+function describeSsrProblem(body: string): string {
+  const decoded = decodeBase64Text(body);
+  if (decoded === undefined) {
+    return 'ssr 链接的主体不是有效的 Base64';
+  }
+  const cut = decoded.indexOf('/?');
+  const head = cut >= 0 ? decoded.substring(0, cut) : decoded;
+  const fields = head.split(':');
+  if (fields.length !== 6) {
+    return 'ssr 链接字段不完整（应为 主机:端口:协议:加密:混淆:密码）';
+  }
+  const hostProblem = describeHostProblem(fields[0], 'host');
+  if (hostProblem.length > 0) {
+    return hostProblem;
+  }
+  const portProblem = describePortProblem(fields[1]);
+  if (portProblem.length > 0) {
+    return portProblem;
+  }
+  if (fields[3].trim().length === 0) {
+    return 'ssr 链接缺少加密方式';
+  }
+  return '';
+}
+
+function describeShadowsocksProblem(line: string): string {
+  const link = parseShareLink(line);
+  if (link === undefined) {
+    return '链接格式错误（IPv6 地址缺少右方括号 ]）';
+  }
+  if (link.port.length === 0) {
+    // ss://base64(method:password@host:port) 旧格式，需要先解码再检查。
+    const decoded = decodeBase64Text(link.host + link.path);
+    if (decoded === undefined) {
+      return 'ss 链接的 Base64 主体无法解码';
+    }
+    const reparsed = parseShareLink('ss://' + decoded);
+    if (reparsed === undefined) {
+      return 'ss 链接缺少主机地址或端口';
+    }
+    const hostProblem = describeHostProblem(reparsed.host, 'host');
+    if (hostProblem.length > 0) {
+      return hostProblem;
+    }
+    if (reparsed.port.length === 0) {
+      return 'ss 链接缺少端口（port）';
+    }
+    return describePortProblem(reparsed.port);
+  }
+  const hostProblem = describeHostProblem(link.host, 'host');
+  if (hostProblem.length > 0) {
+    return hostProblem;
+  }
+  const portProblem = describePortProblem(link.port);
+  if (portProblem.length > 0) {
+    return portProblem;
+  }
+  if (!link.hasPassword) {
+    // SIP002：userinfo 是 base64(method:password)。
+    const decoded = decodeBase64Text(link.rawUserInfo);
+    if (decoded === undefined) {
+      return 'ss 链接的用户信息不是有效的 Base64';
+    }
+    if (decoded.indexOf(':') < 0) {
+      return 'ss 链接缺少加密方式或密码';
+    }
+  } else if (link.username.trim().length === 0) {
+    return 'ss 链接缺少加密方式';
+  }
+  return '';
+}
+
+/** 返回该行的失败原因；空串表示字段层面通过，可以进入节点构造。 */
+function diagnoseShareLink(line: string, scheme: string): string {
+  const separator = line.indexOf('://');
+  const body = line.substring(separator + 3);
+  if (scheme === 'vmess') {
+    return describeVmessProblem(body);
+  }
+  if (scheme === 'ssr') {
+    return describeSsrProblem(body);
+  }
+  if (scheme === 'ss') {
+    return describeShadowsocksProblem(line);
+  }
+  return describeUrlFormProblem(line, scheme);
+}
+
+// ---------------------------------------------------------------------------
 // 对外接口
 // ---------------------------------------------------------------------------
 
@@ -772,6 +992,9 @@ function hasShareScheme(text: string): boolean {
  */
 export function convertShareLinks(raw: string): ShareLinkResult {
   let text = raw.trim();
+  if (text.length === 0) {
+    throw new ShareLinkConvertError([{ line: 0, scheme: '', reason: '没有可解析的分享链接' }]);
+  }
   if (!hasShareScheme(text)) {
     const decoded = decodeBase64Text(text);
     if (decoded !== undefined && hasShareScheme(decoded)) {
@@ -782,19 +1005,41 @@ export function convertShareLinks(raw: string): ShareLinkResult {
   const names = new NameRegistry();
   const nodes: JsonNode[] = [];
   const nodeNames: string[] = [];
+  const errors: ShareLinkError[] = [];
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (line.length === 0) {
       continue;
     }
-    const node = parseLine(line, names);
-    if (node) {
-      nodes.push(node);
+    const separator = line.indexOf('://');
+    if (separator <= 0) {
+      errors.push({ line: i + 1, scheme: '', reason: '不是有效的分享链接（缺少 "://" 前缀）' });
+      continue;
     }
+    const scheme = line.substring(0, separator).toLowerCase();
+    if (SHARE_SCHEMES.indexOf(scheme) < 0) {
+      errors.push({ line: i + 1, scheme: scheme, reason: `不支持的分享协议：${scheme}` });
+      continue;
+    }
+    const problem = diagnoseShareLink(line, scheme);
+    if (problem.length > 0) {
+      errors.push({ line: i + 1, scheme: scheme, reason: problem });
+      continue;
+    }
+    const node = parseLine(line, names);
+    if (node === undefined) {
+      errors.push({ line: i + 1, scheme: scheme, reason: '链接格式无法识别，缺少必要的节点字段' });
+      continue;
+    }
+    nodes.push(node);
+  }
+  // 严格模式：只要有一条链接无效就整体拒绝，绝不返回“半份 YAML”。
+  if (errors.length > 0) {
+    throw new ShareLinkConvertError(errors);
   }
   if (nodes.length === 0) {
-    throw new Error('没有解析出可用的节点');
+    throw new ShareLinkConvertError([{ line: 0, scheme: '', reason: '没有解析出可用的节点' }]);
   }
 
   for (let i = 0; i < nodes.length; i++) {

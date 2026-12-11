@@ -32,7 +32,8 @@ export function isVpnRecovering(): boolean {
  * 核对真实网卡 + 用户意图，必要时自动恢复，最后无论如何把卡片对齐到真实状态。
  * 可以在 onCreate / onForeground / netLost / continuousTaskCancel 里安全重复调用。
  */
-export async function recoverVpnIfNeeded(context: common.UIAbilityContext): Promise<void> {
+export async function recoverVpnIfNeeded(context: common.UIAbilityContext,
+  onReconnect?: (running: boolean) => void): Promise<void> {
   if (recoveryInFlight || VpnControlService.isConnecting()) {
     return;
   }
@@ -57,18 +58,32 @@ export async function recoverVpnIfNeeded(context: common.UIAbilityContext): Prom
     await pushReconnectingToForms(context);
     await cancelVpnDropNotice();
     // automatic=true：失败时保留 desired，不回滚连接意图。
-    await VpnControlService.start(context, true);
+    onReconnect?.(true);
+    try {
+      await VpnControlService.start(context, true);
+    } finally {
+      onReconnect?.(false);
+    }
     await cancelVpnDropNotice();
     hilog.info(0x0000, TAG, '自动恢复完成');
   } catch (error) {
     const message = (error as Error).message;
     hilog.warn(0x0000, TAG, '自动恢复失败（保留连接意图，等待下次机会）: %{public}s', message);
-    // 只有真的恢复不了才打扰用户，并说明是系统停止而不是我们主动断开。
-    await publishVpnDropNotice(context, '后台被系统停止，自动恢复未成功：' + message);
+    if (VpnControlService.isConnecting()) {
+      // 另一条连接流程刚好在跑：这次「正在切换」不是真的断线，不能发断线通知吓用户。
+      hilog.info(0x0000, TAG, '另一条连接流程正在进行，跳过本次断线通知');
+    } else {
+      // 只有真的恢复不了才打扰用户，并说明是系统停止而不是我们主动断开。
+      await publishVpnDropNotice(context, '后台被系统停止，自动恢复未成功：' + message);
+    }
   } finally {
     recoveryInFlight = false;
-    // 先把「恢复中」这个临时态清掉，再按真实网卡状态全量回刷。
-    await clearTransientFormFlags(context);
-    await refreshAllCards(context, false);
+    // 如果此时用户恰好手动发起了连接（或卡片切换），不要把它的 busy/节点状态
+    // 清掉——那条路径结束时自己会回刷，避免恢复流程与手动连接互相覆盖。
+    if (!VpnControlService.isConnecting()) {
+      // 先把「恢复中」这个临时态清掉，再按真实网卡状态全量回刷。
+      await clearTransientFormFlags(context);
+      await refreshAllCards(context, false);
+    }
   }
 }

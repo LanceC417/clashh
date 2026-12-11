@@ -5,16 +5,20 @@
 export const initClash: (homeDir: string) => boolean;
 
 /** 启动 TUN 隧道 */
-export const startTun: (fd: number, callback: (id: number, fd: number) => void) => void;
+export const startTun: (fd: number) => boolean;
 
 /** 启动/停止 mihomo 监听器 */
-export const startListener: () => void;
+export const startListener: () => boolean;
 export const stopListener: () => void;
 
-/** 通知 Go 侧指定出站 fd 已由系统 VPN 保护 */
-export const setFdMap: (id: number) => void;
+/** Register the per-socket protection callback in the VPN extension process. */
+export const installSocketProtection: (callback: (id: number, fd: number) => void) => boolean;
+export const pauseSocketProtection: (vpnGone: boolean) => void;
+export const completeSocketProtection: (id: number, confirmed: boolean) => void;
 
 /** 停止 TUN 隧道 */
+export const getTunStartupStatus: () => string;
+export const getTunDiagnostics: () => string;
 export const stopTun: () => void;
 
 /** 强制回收 Go 侧内存 */
@@ -25,6 +29,7 @@ export const getVpnOptions: () => string;
 
 /** 获取 Go 内存占用 JSON */
 export const getMemory: () => Promise<string>;
+export const getVersion: () => string;
 
 /** 获取内核记录的最近连接请求 */
 export const getRequestList: () => string;

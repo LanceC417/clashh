@@ -1,7 +1,7 @@
 //go:build ohos && cgo
 
 // lib_linux.go：OHOS 平台实现
-// 提供 Fd 结构、TUN 生命周期管理与进程映射
+// 提供 TUN 生命周期所需状态与进程映射。
 package main
 
 import (
@@ -11,12 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 )
-
-// Fd：TUN 文件描述符信息
-type Fd struct {
-	Id    int64 `json:"id"`
-	Value int64 `json:"value"`
-}
 
 // ProcessMap：进程映射（uid -> 进程名）
 type ProcessMap struct {
@@ -42,9 +36,6 @@ func (cm *ProcessMap) Delete(key int64) {
 // processMap：全局进程映射
 var processMap ProcessMap
 
-// fdCounter：fd 计数器
-var fdCounter int64
-
 // SetProcessMap：设置进程映射（JSON 字符串）
 func SetProcessMap(params string) any {
 	var uidMap map[string]string
@@ -64,32 +55,41 @@ func SetProcessMap(params string) any {
 	return nil
 }
 
-// keepalive：内核保活（防止后台被回收后无法恢复）
-var keepaliveStop chan struct{}
-var keepaliveOnce sync.Once
+// keepalive：内核保活（可重复启动/停止，避免 Once 无法二次启动）
+var (
+	keepaliveMu    sync.Mutex
+	keepaliveTicks atomic.Int64
+	keepaliveStop  chan struct{}
+)
 
 // StartKeepalive：启动保活协程
 func StartKeepalive() {
-	keepaliveOnce.Do(func() {
-		keepaliveStop = make(chan struct{})
-		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ticker.C:
-					// 周期性触发 GC，保持 Go 运行时活跃
-					atomic.AddInt64(&fdCounter, 0)
-				case <-keepaliveStop:
-					return
-				}
+	keepaliveMu.Lock()
+	defer keepaliveMu.Unlock()
+	if keepaliveStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	keepaliveStop = stop
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				// 周期性触发原子操作，保持 Go 运行时活跃（防止后台冻结）
+				keepaliveTicks.Add(1)
+			case <-stop:
+				return
 			}
-		}()
-	})
+		}
+	}()
 }
 
 // StopKeepalive：停止保活协程
 func StopKeepalive() {
+	keepaliveMu.Lock()
+	defer keepaliveMu.Unlock()
 	if keepaliveStop != nil {
 		close(keepaliveStop)
 		keepaliveStop = nil

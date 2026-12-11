@@ -1,6 +1,7 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { isProxyGroup, ProxyType } from '../main/ets/models/Proxy';
-import { RpcMethod, RPC_EOF } from '../main/ets/core/RpcProtocol';
+import { RpcMethod } from '../main/ets/core/RpcProtocol';
+import { RPC_FRAME_DELIMITER, RPC_MAX_FRAME_BYTES } from '../main/ets/core/RpcFraming';
 import trafficStatsTest from './TrafficStats.test';
 
 export default function proxyCoreContractTest() {
@@ -15,8 +16,9 @@ export default function proxyCoreContractTest() {
       expect(RpcMethod.GetVersion).assertEqual(33);
     });
 
-    it('usesNonEmptyFrameDelimiter', 0, () => {
-      expect(RPC_EOF.length).assertLarger(0);
+    it('usesSingleLfFrameDelimiter', 0, () => {
+      expect(RPC_FRAME_DELIMITER).assertEqual(0x0A);
+      expect(RPC_MAX_FRAME_BYTES).assertEqual(1024 * 1024);
     });
   });
   trafficStatsTest();

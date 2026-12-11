@@ -26,6 +26,8 @@ export async function pushVpnGoneToForms(context: common.Context): Promise<void>
         await formProvider.updateForm(info.formId,
           formBindingData.createFormBindingData({
             'connected': false,
+            // 扩展销毁是强证据：确定断开，不是「核对中」。
+            'checking': false,
             'dropped': desired,
             'busy': false,
             'reconnecting': false

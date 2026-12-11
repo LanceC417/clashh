@@ -2,12 +2,26 @@
 // 通过 LocalSocket（Unix domain socket）连接 VpnAbility 中的 SocketProxyService，
 // 服务端再把请求转发给 Go 内核（flclash），实现 UI 与内核的解耦。
 //
+// 分帧：见 RpcFraming.ets。每条消息 = UTF-8 JSON 文本 + 单个 LF（0x0A），
+// 不再使用裸 "EOF" 文本分隔（payload 里出现 EOF 会截断/误解一帧）。
+// 收包按字节累积，支持半包/粘包；多帧一次到达时逐帧分发。
+//
 // 说明：API 23 中 LocalSocket 由 socket.constructLocalSocketInstance() 创建
 
 import { socket } from '@kit.NetworkKit';
 import { common } from '@kit.AbilityKit';
-import { RpcMethod, RpcRequest, RpcResult, RPC_EOF } from './RpcProtocol';
-import { util } from '@kit.ArkTS';
+import { RpcMethod, RpcRequest, RpcResult } from './RpcProtocol';
+import {
+  encodeFrame,
+  RpcFrameBatch,
+  RpcFrameDecoder,
+  RpcFrameError,
+  RpcFrameErrorCode,
+  RPC_MAX_FRAME_BYTES
+} from './RpcFraming';
+
+/** 单连接允许同时挂起的请求上限：超过说明服务端失联或调用方泄漏，直接拒绝新请求。 */
+export const CLASH_CLIENT_MAX_PENDING_REQUESTS: number = 256;
 
 interface PendingRequest {
   resolve: (value: string) => void;
@@ -35,16 +49,15 @@ export class ClashClient {
   private socketPath: string = '';
   private requestSeq: number = 0;
   private pendingRequests: Map<number, PendingRequest> = new Map();
-  private buffer: string = '';
+  /** 按字节分帧，避免多字节 UTF-8 字符跨消息块被截断。 */
+  private frameDecoder: RpcFrameDecoder = new RpcFrameDecoder();
   private messageCallbacks: ((result: RpcResult) => void)[] = [];
   private stateCallbacks: ((state: ClashClientState) => void)[] = [];
 
   private state: ClashClientState = ClashClientState.Disconnected;
   private connectingPromise: Promise<void> | null = null;
-  private decoder: util.TextDecoder;
 
   private constructor() {
-    this.decoder = util.TextDecoder.create('utf-8');
   }
 
   /** 获取单例 */
@@ -82,6 +95,8 @@ export class ClashClient {
     this.setState(ClashClientState.Connecting);
 
     this.socketPath = `${context.filesDir}/${socketName}`;
+    // 新连接从干净缓冲开始：上一连接遗留的半包/大帧片段不能拼进新响应。
+    this.frameDecoder.reset();
     try {
       this.client = socket.constructLocalSocketInstance();
       await this.client.connect({ address: { address: this.socketPath }, timeout: 3000 });
@@ -96,6 +111,7 @@ export class ClashClient {
     } catch (e) {
       const failedClient = this.client;
       this.client = null;
+      this.frameDecoder.reset();
       if (failedClient) {
         failedClient.off('message');
         failedClient.off('close');
@@ -105,7 +121,7 @@ export class ClashClient {
           console.warn('[ClashClient] 清理失败连接异常: ' + (closeError as Error).message);
         }
       }
-      console.error('[ClashClient] 连接失败:', (e as Error).message);
+      console.error('[ClashClient] 连接失败: ' + (e as Error).message);
       this.setState(ClashClientState.Disconnected);
       throw new Error((e as Error).message);
     }
@@ -113,9 +129,10 @@ export class ClashClient {
 
   /** 断开连接 */
   async disconnect(): Promise<void> {
-    if (this.client) {
-      const closingClient = this.client;
-      this.client = null;
+    const closingClient = this.client;
+    this.client = null;
+    this.frameDecoder.reset();
+    if (closingClient) {
       closingClient.off('message');
       closingClient.off('close');
       try {
@@ -124,7 +141,6 @@ export class ClashClient {
         console.warn('[ClashClient] 关闭连接失败: ' + (error as Error).message);
       }
     }
-    this.buffer = '';
     this.rejectPendingRequests('连接已断开');
     this.setState(ClashClientState.Disconnected);
   }
@@ -137,19 +153,37 @@ export class ClashClient {
    */
   request(method: RpcMethod, params: (string | number | boolean)[] = [], timeoutMs: number = 5000): Promise<string> {
     return new Promise((resolve, reject) => {
-      if (this.state !== ClashClientState.Connected || !this.client) {
+      const client: socket.LocalSocket | null = this.client;
+      if (this.state !== ClashClientState.Connected || !client) {
         reject(new Error('[ClashClient] 未连接'));
         return;
       }
+      if (this.pendingRequests.size >= CLASH_CLIENT_MAX_PENDING_REQUESTS) {
+        reject(new Error('[ClashClient] 挂起请求过多（上限 ' +
+          String(CLASH_CLIENT_MAX_PENDING_REQUESTS) + '），请稍后重试'));
+        return;
+      }
       const key = ++this.requestSeq;
-      const req: RpcRequest = { key, method, params };
+      const req: RpcRequest = { key: key, method: method, params: params };
+      let frame: ArrayBuffer;
+      try {
+        frame = encodeFrame(req);
+      } catch (error) {
+        reject(new Error('[ClashClient] 请求序列化失败: ' + (error as Error).message));
+        return;
+      }
+      // 超长帧服务端必然按协议错误断开，不如在本地拒绝，避免整条连接被拖垮。
+      if (frame.byteLength > RPC_MAX_FRAME_BYTES) {
+        reject(new Error('[ClashClient] 请求帧超过 ' + String(RPC_MAX_FRAME_BYTES) + ' 字节上限'));
+        return;
+      }
       const timer = setTimeout(() => {
         this.pendingRequests.delete(key);
         reject(new Error(`[ClashClient] 请求超时: ${RpcMethod[method]}`));
       }, timeoutMs);
-      this.pendingRequests.set(key, { resolve, reject, timer });
-      this.client.send({
-        data: JSON.stringify(req) + RPC_EOF,
+      this.pendingRequests.set(key, { resolve: resolve, reject: reject, timer: timer });
+      client.send({
+        data: frame,
         encoding: 'utf-8'
       }).catch((e: Error) => {
         const pending = this.pendingRequests.get(key);
@@ -191,24 +225,37 @@ export class ClashClient {
     this.stateCallbacks.forEach(cb => cb(state));
   }
 
-  /** 处理收到的消息（ArrayBuffer -> string -> 按 EOF 分隔） */
+  /** 处理收到的字节块：按 LF 分帧，逐帧解析；协议错误时断开连接。 */
   private handleMessage(info: socket.LocalSocketMessageInfo): void {
-    const msg = this.decoder.decodeToString(new Uint8Array(info.message));
-    this.buffer += msg;
-    let idx = this.buffer.indexOf(RPC_EOF);
-    while (idx >= 0) {
-      const raw = this.buffer.substring(0, idx);
-      this.buffer = this.buffer.substring(idx + RPC_EOF.length);
-      try {
-        this.dispatch(JSON.parse(raw) as RpcResult);
-      } catch (e) {
-        console.error('[ClashClient] 解析消息失败:', (e as Error).message);
-      }
-      idx = this.buffer.indexOf(RPC_EOF);
+    let batch: RpcFrameBatch;
+    try {
+      batch = this.frameDecoder.push(new Uint8Array(info.message));
+    } catch (error) {
+      this.handleFramingError(error as RpcFrameError);
+      return;
+    }
+    for (let i = 0; i < batch.frames.length; i++) {
+      this.handleFrame(batch.frames[i]);
     }
   }
 
-  /** 分发消息：key=0 推送给消息回调，否则匹配请求 */
+  /** 解析并分发单条完整帧；坏帧只丢弃该帧，不打印载荷内容。 */
+  private handleFrame(frame: string): void {
+    let result: RpcResult;
+    try {
+      result = JSON.parse(frame) as RpcResult;
+    } catch (error) {
+      console.warn('[ClashClient] 丢弃非法 RPC 帧: ' + String(frame.length) + ' 字符');
+      return;
+    }
+    if (typeof result.key !== 'number') {
+      console.warn('[ClashClient] 丢弃缺少 key 的 RPC 帧');
+      return;
+    }
+    this.dispatch(result);
+  }
+
+  /** 分发消息：key=0 推送给消息回调，否则按 key 匹配请求（允许乱序返回）。 */
   private dispatch(result: RpcResult): void {
     if (result.key === 0) {
       this.messageCallbacks.forEach(cb => cb(result));
@@ -226,11 +273,33 @@ export class ClashClient {
     }
   }
 
-  /** 连接关闭：所有未完成请求失败 */
+  /**
+   * 分帧协议错误（单帧/缓冲超限）：无法可靠重新同步，断开连接并让所有挂起请求失败。
+   * 日志只打印错误码与字节数，不打印帧内容（可能含订阅地址等敏感数据）。
+   */
+  private handleFramingError(error: RpcFrameError): void {
+    const errorCode: RpcFrameErrorCode = error.code;
+    const buffered: number = error.bufferedBytes;
+    console.error('[ClashClient] RPC 分帧错误，断开连接: code=' + String(errorCode) +
+      ', buffered=' + String(buffered));
+    this.frameDecoder.reset();
+    const closingClient = this.client;
+    this.client = null;
+    this.rejectPendingRequests('RPC 分帧错误，连接已断开');
+    this.setState(ClashClientState.Disconnected);
+    if (closingClient) {
+      closingClient.off('message');
+      closingClient.off('close');
+      closingClient.close().catch((closeError: Error) => {
+        console.warn('[ClashClient] 分帧错误后关闭连接失败: ' + closeError.message);
+      });
+    }
+  }
+
+  /** 连接关闭：所有未完成请求失败，并丢弃半包（避免重连后旧数据与新响应拼接）。 */
   private handleClose(): void {
     this.client = null;
-    // 丢弃半包，避免重连后旧数据与新响应拼在一起。
-    this.buffer = '';
+    this.frameDecoder.reset();
     this.rejectPendingRequests('连接已关闭');
     this.setState(ClashClientState.Disconnected);
   }

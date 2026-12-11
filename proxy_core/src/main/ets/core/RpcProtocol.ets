@@ -3,6 +3,15 @@
 // 两条链路：
 //   UI (entry)  --LocalSocket-->  VpnAbility (proxy_core)  --LocalSocket-->  Go flclash
 //   客户端（ClashClient）                服务端（SocketProxyService）        内核
+//
+// 分帧（ArkTS 双端与 Go ipc.go 一致）：NDJSON。
+//   帧 = UTF-8 编码的 JSON 文本 + 单个 LF（0x0A），例如：
+//     {"key":1,"method":5,"params":["香港 01"]}\n
+//   * 不用 "EOF" 文本分隔：payload 里出现 EOF 会截断/误解一帧；
+//   * JSON.stringify 会把字符串内换行转义，正常帧内不会出现裸 0x0A；
+//   * 单帧上限 1 MiB、单连接未分帧缓冲上限 2 MiB，超限断开连接；
+//   * 同一连接可并发多请求，响应按 key 匹配、允许乱序；key=0 为服务端推送。
+// 编解码实现见 RpcFraming.ets（encodeFrame / RpcFrameDecoder）。
 
 /** RPC 方法枚举（与 Go 侧 ClashRpcType 一致） */
 export enum RpcMethod {
@@ -100,5 +109,5 @@ export interface RpcResult {
   error?: string;
 }
 
-/** 消息分隔符（服务端与 Go 内核的协议约定） */
-export const RPC_EOF = 'EOF';
+// 说明：旧版的 RPC_EOF = 'EOF' 文本分隔符已移除（payload 里出现 EOF 会截断/误解帧），
+// 统一改用 RpcFraming.ets 的 NDJSON 帧（UTF-8 JSON + 单个 LF）。不要再新增任何文本分隔符。

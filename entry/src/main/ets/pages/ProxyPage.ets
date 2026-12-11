@@ -1,20 +1,23 @@
 import { showClashToast } from '../common/ClashPopup';
 // ProxyPage：代理页
-// 功能：模式切换（规则/全局/直连）、代理组列表、节点选择、延迟测试、搜索
+// 功能：模式切换（规则/全局/直连），代理组列表、节点选择、测速、搜索。
+//
+// 测速语义：这里只做“延迟探测”（HealthCheck/BatchHealthCheck 的客户端封装），
+// 不是节点健康检查；延迟数字只代表一次探测结果，节点能否使用仍由 alive 等字段决定。
+// 因此旧结果只能显示为“旧”，不能伪装成刚测出的新结果，也不能据此判断节点健康。
 
-import { ProxyViewModel } from '../viewmodel/ProxyViewModel';
+import { ProxyViewModel, DELAY_GOOD_MS, DELAY_FAIR_MS, DelayDisplay } from '../viewmodel/ProxyViewModel';
 import { ProxyGroup, Proxy } from 'proxy_core';
 import { common } from '@kit.AbilityKit';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
-
-// 延迟着色阈值（ms）：移动网络下跨境节点普遍在 200-600ms，阈值放宽避免满屏红色。
-const DELAY_GOOD_MS = 280;
-const DELAY_FAIR_MS = 660;
 
 // Index 里的 HdsTabs 开了 barOverlap，TabContent 会延伸到悬浮 Dock 之下。
 // 列表底部必须让出 Dock 高度（barHeight 52）+ 底部边距（手机 8）+ 材质渐变余量，
 // 否则滚动到底部时最后几个节点被 Dock 遮住。与配置页列表的 104 保持一致。
 const DOCK_BOTTOM_INSET = 104;
+
+// 测速结果超过新鲜期后需要把“ms 旧”标出来；只做本地重绘，不轮询 RPC。
+const DELAY_DISPLAY_TICK_MS = 30000;
 
 @Component
 export struct ProxyPage {
@@ -28,13 +31,14 @@ export struct ProxyPage {
   @State hasProfile: boolean = false;
   @State groups: ProxyGroup[] = [];
   @State proxies: Record<string, Proxy> = {};
-  /** 本次会话最近一次测速结果，测速结束时立即生效，不等内核 history。 */
-  @State delays: Record<string, number> = {};
   @State mode: string = 'rule';
   @State keyword: string = '';
   @State testingNames: string[] = [];
   @State testingGroup: string = '';
   @State expandedNames: string[] = [];
+  /** 测速展示用的本地时钟：只驱动“旧结果”文案，不发起任何请求。 */
+  @State delayNow: number = Date.now();
+  private delayTicker: number = -1;
 
   /** 模式选项 */
   private modes: string[] = ['rule', 'global', 'direct'];
@@ -44,21 +48,42 @@ export struct ProxyPage {
       this.syncViewState();
     };
     if (this.active) {
+      this.startDelayTicker();
       this.refresh();
     }
   }
 
   onActiveChanged(): void {
     if (this.active) {
+      this.startDelayTicker();
       this.refresh();
     } else {
-      // 离开代理页就停止测速轮询，回来时由 refresh 重新对齐。
+      // 离开代理页就停止轮询/重绘；回来时由 refresh 重新对齐。
+      this.stopDelayTicker();
       this.vm.stopPolling();
     }
   }
 
   aboutToDisappear(): void {
+    this.stopDelayTicker();
     this.vm.stopPolling();
+  }
+
+  private startDelayTicker(): void {
+    if (this.delayTicker >= 0) {
+      return;
+    }
+    this.delayTicker = setInterval(() => {
+      // 每 30s 刷新一次展示时钟：让超过 5 分钟的结果变成“旧”，不触碰内核。
+      this.delayNow = Date.now();
+    }, DELAY_DISPLAY_TICK_MS);
+  }
+
+  private stopDelayTicker(): void {
+    if (this.delayTicker >= 0) {
+      clearInterval(this.delayTicker);
+      this.delayTicker = -1;
+    }
   }
 
   private refresh(): void {
@@ -73,13 +98,13 @@ export struct ProxyPage {
     this.hasProfile = this.vm.hasProfile;
     this.groups = Array.from(this.vm.groups);
     this.proxies = this.vm.proxies;
-    // 必须拷贝成新对象：@State 只有引用变化才会触发重建。
-    this.delays = this.copyDelays(this.vm.delays);
     this.mode = this.vm.mode;
     this.keyword = this.vm.keyword;
     this.testingNames = Array.from(this.vm.testing);
     this.testingGroup = this.vm.testingGroup;
     this.expandedNames = Array.from(this.vm.expanded);
+    // 强制刷新测速展示时钟：测速完成/失败后立即反映最新状态（含 stale 重判）。
+    this.delayNow = Date.now();
   }
 
   private filteredGroups(): ProxyGroup[] {
@@ -96,7 +121,9 @@ export struct ProxyPage {
       await this.vm.selectProxy(groupName, proxyName);
       this.toast('已选择：' + proxyName);
     } catch (error) {
-      this.toast('切换失败：' + (error as Error).message);
+      // 内核/持久化失败时 selection 未被改动；错误文本已带“切换失败”前缀。
+      const message = (error as Error).message;
+      this.toast(message.indexOf('切换失败') === 0 ? message : '切换失败：' + message);
     }
   }
 
@@ -108,33 +135,30 @@ export struct ProxyPage {
     }
   }
 
-  /** 延迟显示文本：优先用最近一次测速结果，其次回落到内核 history。 */
+  /** 测速展示文本：状态统一由 ProxyViewModel.delayDisplay 归并，页面不重复判 staleness。 */
   delayText(name: string): string {
-    const delay = this.delayValue(name);
-    if (delay === undefined) return '--';
-    return delay <= 0 ? '超时' : delay + 'ms';
+    const display: DelayDisplay = this.vm.delayDisplay(name, this.delayNow);
+    if (display.state === 'fresh') {
+      return display.value > 0 ? display.value + 'ms' : '超时';
+    }
+    if (display.state === 'stale') {
+      // 旧结果仍显示数值，但必须标“旧”，不能冒充新测速结果。
+      return (display.value > 0 ? display.value + 'ms' : '超时') + '·旧';
+    }
+    if (display.state === 'timeout') {
+      return '超时';
+    }
+    return '--';
   }
 
-  /** 取节点延迟：本地测速结果优先，内核 history 作为冷启动时的来源。 */
-  private delayValue(name: string): number | undefined {
-    const local = this.delays[name];
-    if (typeof local === 'number') {
-      return local;
-    }
-    const p = this.proxies[name];
-    if (!p || !p.history || p.history.length === 0) {
-      return undefined;
-    }
-    return p.history[p.history.length - 1].delay;
-  }
-
-  private copyDelays(source: Record<string, number>): Record<string, number> {
-    const copy: Record<string, number> = {};
-    const keys = Object.keys(source);
-    for (let i = 0; i < keys.length; i++) {
-      copy[keys[i]] = source[keys[i]];
-    }
-    return copy;
+  /** 测速结果着色：只有“新鲜”的结果才用阈值色，旧结果/未知一律弱化。 */
+  delayColor(name: string): ResourceColor {
+    const display: DelayDisplay = this.vm.delayDisplay(name, this.delayNow);
+    if (display.state === 'timeout') return $r('app.color.error');
+    if (display.state !== 'fresh') return $r('app.color.text_tertiary');
+    if (display.value <= DELAY_GOOD_MS) return $r('app.color.success');
+    if (display.value <= DELAY_FAIR_MS) return $r('app.color.warning');
+    return $r('app.color.error');
   }
 
   /** 节点图标（按类型） */
@@ -161,13 +185,18 @@ export struct ProxyPage {
         Row({ space: 10 }) {
           this.ModeSelector()
           this.SearchField()
-        }.padding(12).width('100%').alignItems(VerticalAlign.Center)
+        }.padding({ left: 12, right: 12, top: 12 }).width('100%').alignItems(VerticalAlign.Center)
       } else {
         Column({ space: 8 }) {
           this.ModeSelector()
           this.SearchField()
-        }.padding(12).width('100%')
+        }.padding({ left: 12, right: 12, top: 12 }).width('100%')
       }
+      Text('点节点右侧数字可单独测速：只测延迟，不代表节点健康')
+        .fontSize(11)
+        .fontColor($r('app.color.text_tertiary'))
+        .padding({ left: 12, right: 12, top: 2, bottom: 2 })
+        .width('100%')
 
       // 代理组列表
       if (this.loading) {
@@ -206,7 +235,7 @@ export struct ProxyPage {
           Column({ space: 10 }) {
             ForEach(this.filteredGroups(), (group: ProxyGroup) => {
               this.GroupCard(group)
-            }, (g: ProxyGroup) => `${g.name}:${g.now ?? ''}`)
+            }, (g: ProxyGroup) => g.name + ':' + (g.now ?? ''))
           }
           .padding({ left: 12, right: 12, top: 12, bottom: DOCK_BOTTOM_INSET })
           .width('100%')
@@ -295,7 +324,7 @@ export struct ProxyPage {
           .fontColor($r('app.color.text_secondary'))
           .margin({ right: 8 })
           .maxLines(1)
-        // 测速按钮：批量测速进行中时显示转圈
+        // 批量测速：进行中显示转圈（测速 ≠ 健康检查）
         if (this.testingGroup === group.name) {
           Row({ space: 5 }) {
             LoadingProgress().width(14).height(14)
@@ -344,8 +373,6 @@ export struct ProxyPage {
   /** 节点行 */
   @Builder
   NodeRow(group: ProxyGroup, name: string) {
-    // 节点数据（ArkUI @Builder 内不支持局部 const，直接取用）
-    // 是否选中
     Row({ space: 8 }) {
       Text(this.nodeIcon((this.proxies[name] as Proxy)?.type ?? ''))
         .fontSize(14)
@@ -373,16 +400,5 @@ export struct ProxyPage {
     .padding({ left: 12, right: 12, top: 9, bottom: 9 })
     .backgroundColor((group.now === name) ? $r('app.color.selected_background') : Color.Transparent)
     .onClick(() => { this.selectProxy(group.name, name); })
-  }
-
-  /** 延迟颜色：绿/黄/红。阈值见 DELAY_GOOD_MS / DELAY_FAIR_MS。 */
-  delayColor(name: string): ResourceColor {
-    const delay = this.delayValue(name);
-    if (delay === undefined) return $r('app.color.text_tertiary');
-    // 0 同样是失败（内核失败样本写入 delay=0），与负值一并归入错误色。
-    if (delay <= 0) return $r('app.color.error');
-    if (delay <= DELAY_GOOD_MS) return $r('app.color.success');
-    if (delay <= DELAY_FAIR_MS) return $r('app.color.warning');
-    return $r('app.color.error');
   }
 }

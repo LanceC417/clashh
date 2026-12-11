@@ -6,6 +6,8 @@
 import { TrafficGroupBytes } from 'proxy_core';
 import { common } from '@kit.AbilityKit';
 import {
+  MonthlyProfileTraffic,
+  MonthlyTrafficGap,
   SessionTrafficDimension,
   SessionTrafficState,
   TrafficSessionService
@@ -61,6 +63,18 @@ export interface TrafficPageState {
   unattributedUp: number;
   /** 无归因字节下行 */
   unattributedDown: number;
+  /** 月账本月份（YYYY-MM）；空串表示账本未知 */
+  trafficMonth?: string;
+  /** 本月每配置用量（含已删除配置的行；汇总不依赖当前配置仍存在） */
+  monthlyTraffic?: MonthlyProfileTraffic[];
+  /** 跨月采样缺口（字节已知、月份无法归属，未计入月度行） */
+  monthlyGaps?: MonthlyTrafficGap[];
+  /** 本次刷新处于短错/未知态：会话字段为上次已知值而非归零 */
+  stale?: boolean;
+  /** 短错原因（空串表示正常） */
+  lastError?: string;
+  /** 月账本暂不可读/未就绪：monthlyTraffic 可能为上次已知值 */
+  monthlyStale?: boolean;
 }
 
 function toRows(rows: SessionTrafficDimension[]): TrafficDimensionRow[] {
@@ -81,7 +95,13 @@ function toPageState(s: SessionTrafficState): TrafficPageState {
     appAttributionAvailable: s.appAttributionAvailable,
     appAttributionReason: s.appAttributionReason,
     attributedUp: s.attributedUp, attributedDown: s.attributedDown,
-    unattributedUp: s.unattributedUp, unattributedDown: s.unattributedDown
+    unattributedUp: s.unattributedUp, unattributedDown: s.unattributedDown,
+    trafficMonth: s.trafficMonth,
+    monthlyTraffic: s.monthlyTraffic,
+    monthlyGaps: s.monthlyGaps,
+    stale: s.stale,
+    lastError: s.lastError,
+    monthlyStale: s.monthlyStale
   };
 }
 

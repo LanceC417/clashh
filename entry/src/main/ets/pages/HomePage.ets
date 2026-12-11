@@ -49,11 +49,15 @@ export struct HomePage {
   };
 
   private vm: HomeViewModel = new HomeViewModel();
-  private recovering: boolean = false;
+  /** 普通核对只在后台执行，只有实际重连才占用连接按钮。 */
+  private recoveryCheckInFlight: boolean = false;
+  @State private reconnecting: boolean = false;
+  @State private connectError: string = '';
   private warmUpStarted: boolean = false;
   private lastRecoveryAttempt: number = 0;
   @State state: HomeState = {
-    connected: false, connecting: false,
+    // 首帧还没有任何证据：先显示「状态核对中」，不能假装「未连接」。
+    connected: false, connecting: false, checking: true,
     up: 0, down: 0, upTotal: 0, downTotal: 0,
     currentNode: '', currentProfile: '', version: ''
   };
@@ -63,6 +67,8 @@ export struct HomePage {
     this.vm.onStateChange = (s: HomeState) => {
       this.state = {
         connected: s.connected, connecting: this.state.connecting,
+        // 未知/核对中必须一路透传：不能把 checking 丢掉后显示成「已连接」或「未连接」。
+        checking: s.checking ?? false,
         up: s.up, down: s.down, upTotal: s.upTotal, downTotal: s.downTotal,
         currentNode: s.currentNode, currentProfile: s.currentProfile, version: s.version
       };
@@ -152,10 +158,10 @@ export struct HomePage {
 
   /** 回到 App 后先核对系统 VPN，再依据上次用户意图自动恢复。 */
   private async recoverIfNeeded(): Promise<void> {
-    if (this.recovering || this.state.connecting) {
+    if (this.recoveryCheckInFlight || this.state.connecting) {
       return;
     }
-    this.recovering = true;
+    this.recoveryCheckInFlight = true;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await this.vm.refreshNow();
@@ -169,17 +175,19 @@ export struct HomePage {
       this.lastRecoveryAttempt = Date.now();
       // 与 netLost / continuousTaskCancel / 冷启动共用同一入口：
       // 先推「恢复中…」，恢复失败才让卡片落到「已断开 · 点此恢复」。
-      await recoverVpnIfNeeded(context);
+      await recoverVpnIfNeeded(context, (running: boolean): void => {
+        this.reconnecting = running;
+      });
       await this.vm.refreshNow();
     } catch (error) {
       console.error('[HomePage] 自动恢复检查失败: ' + (error as Error).message);
     } finally {
-      this.recovering = false;
+      this.recoveryCheckInFlight = false;
     }
   }
 
   async onToggleConnect(): Promise<void> {
-    if (this.recovering || this.state.connecting) {
+    if (this.reconnecting || this.state.connecting || VpnControlService.isConnecting()) {
       return;
     }
     if (this.state.connected) {
@@ -191,6 +199,7 @@ export struct HomePage {
 
   // 连接/断开的完整流程收敛到 VpnControlService，桌面卡片 call 事件复用同一套语义。
   private async startVpn(automatic: boolean = false): Promise<void> {
+    if (!automatic) this.connectError = '';
     this.updateConnecting(true);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
@@ -198,10 +207,14 @@ export struct HomePage {
       await this.vm.refreshNow();
     } catch (e) {
       if (!automatic) {
-        this.toast('启动失败: ' + (e as Error).message);
+        const detail: string = ((e as Error).message || '请重试').split('\n')[0].trim().substring(0, 100);
+        this.connectError = '连接失败：' + detail;
+        this.toast(this.connectError);
       } else {
         console.error('[HomePage] 自动恢复失败: ' + (e as Error).message);
       }
+      // 失败后立刻对齐一次：checking 必须结束，不能停在「连接中/核对中」。
+      await this.vm.refreshNow();
     } finally {
       this.updateConnecting(false);
       void refreshAllCards(context, false);
@@ -212,13 +225,18 @@ export struct HomePage {
     this.updateConnecting(true);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
-      const warnings = await VpnControlService.stop(context);
-      warnings.forEach((warning: string) => this.toast(warning));
+      const result = await VpnControlService.stop(context);
+      if (result.confirmed) {
+        this.vm.confirmStopped();
+      } else {
+        // The system has not yet confirmed teardown; don't flash a false state.
+        await this.vm.refreshNow();
+      }
+      result.warnings.forEach((warning: string) => this.toast(warning));
     } catch (e) {
       this.toast((e as Error).message);
     } finally {
       this.updateConnecting(false);
-      await this.vm.refreshNow();
       void refreshAllCards(context, false);
     }
   }
@@ -235,6 +253,17 @@ export struct HomePage {
       currentProfile: this.state.currentProfile,
       version: this.state.version
     };
+  }
+
+  /** 状态行优先级：连接中 > 证据未知 > 已连接 > 未连接。 */
+  private connectionStatus(): ResourceStr {
+    if (this.state.connecting || this.reconnecting) {
+      return $r('app.string.home_connecting');
+    }
+    if (this.state.checking) {
+      return $r('app.string.home_checking');
+    }
+    return this.state.connected ? '已连接' : '未连接';
   }
 
   private toast(message: string): void {
@@ -265,7 +294,7 @@ export struct HomePage {
       Column({ space: 4 }) {
         Text('ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
         Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13)
-          .fontColor($r('app.color.text_tertiary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.text_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Image($r('app.media.box_cat_round')).width(44).height(44).borderRadius(22)
     }
@@ -298,14 +327,18 @@ export struct HomePage {
             Column({ space: 4 }) {
               Text(this.state.connected ? (this.state.currentNode || '已连接') :
                 (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(this.state.checking ? $r('app.string.home_checking') : (this.state.connected ? '已连接' : '未连接')).fontSize(11).fontColor($r('app.color.text_tertiary'))
+              Text(this.connectionStatus()).fontSize(11).fontColor($r('app.color.text_secondary'))
+              if (!this.state.connected && !this.state.connecting && this.connectError.length > 0) {
+                Text(this.connectError).fontSize(11).fontColor($r('app.color.error'))
+                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-            Button(this.state.connecting ? $r('app.string.home_connecting') :
+            Button((this.state.connecting || this.reconnecting) ? $r('app.string.home_connecting') :
               (this.state.connected ? $r('app.string.home_disconnect') : $r('app.string.home_connect')))
               .type(ButtonType.Capsule).height(36).fontSize(14).fontWeight(FontWeight.Medium)
               .backgroundColor(this.state.connected ? $r('app.color.error') : $r('app.color.brand'))
               .fontColor(Color.White).padding({ left: 20, right: 20 })
-              .enabled(!this.state.connecting)
+              .enabled(!this.state.connecting && !this.reconnecting)
               .onClick(() => this.onToggleConnect())
           }
           .padding(16).width('100%').borderRadius(16)
@@ -346,10 +379,10 @@ export struct HomePage {
           .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
         // 资源对象不能直接和字符串拼接（会变成 [object Object]），标题与数值分开渲染。
         Text($r('app.string.home_session_total'))
-          .fontSize(11).fontColor($r('app.color.text_tertiary'))
+          .fontSize(11).fontColor($r('app.color.text_secondary'))
           .maxLines(1)
         Text(this.formatBytes(this.state.connected && this.traffic.connected ? this.traffic.sessionUp + this.traffic.sessionDown : 0))
-          .fontSize(11).fontColor($r('app.color.text_tertiary'))
+          .fontSize(11).fontColor($r('app.color.text_secondary'))
           .maxLines(1)
       }.width('100%').alignItems(VerticalAlign.Center)
       Row() {
@@ -360,7 +393,7 @@ export struct HomePage {
             .fontColor($r('app.color.speed_up_icon'))
             .maxLines(1)
           Text($r('app.string.home_upload'))
-            .fontSize(11).fontColor($r('app.color.text_tertiary'))
+            .fontSize(11).fontColor($r('app.color.text_secondary'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Column({ space: 4 }) {
           Text(this.formatSpeed(this.state.connected ? this.traffic.down : 0))
@@ -369,14 +402,15 @@ export struct HomePage {
             .fontColor($r('app.color.speed_down_icon'))
             .maxLines(1)
           Text($r('app.string.home_download'))
-            .fontSize(11).fontColor($r('app.color.text_tertiary'))
+            .fontSize(11).fontColor($r('app.color.text_secondary'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%')
       Divider().color($r('app.color.divider')).strokeWidth(1).margin({ top: 4, bottom: 4 })
       ProfileMonthlyTrafficSection({
         active: this.active && this.appForeground,
         month: this.traffic.trafficMonth,
-        monthly: this.traffic.monthlyTraffic
+        monthly: this.traffic.monthlyTraffic,
+        gaps: this.traffic.monthlyGaps
       })
     }
     .padding(16)

@@ -29,18 +29,75 @@ Go 内核经 NAPI 暴露给 ArkTS 的接口（`proxy_core/src/main/cpp/types/lib
 
 ## 2. RPC 协议（UI <-> VPN 服务）
 
-### 传输
+传输：LocalSocket（Unix domain socket），路径：`{filesDir}/ClashH.sock`。
+分帧：**NDJSON**——UTF-8 编码的 JSON 文本 + 单个 LF（`0x0A`）。ArkTS 双端与 Go 侧
+`proxy_core/src/flclash/ipc.go` 必须使用同一契约。
 
-- LocalSocket（Unix domain socket），路径：`{filesDir}/ClashH.sock`
-- 消息：JSON + `EOF` 分隔符
+### 2.1 帧格式
 
-### 请求
+```text
+{"key":1,"method":5,"params":["Group1","Node1"]}\n
+```
+
+- 编码：`RpcFraming.encodeFrame(obj)`，等价于 `JSON.stringify(obj) + '\n'` 的 UTF-8 字节。
+- 解码：按**字节**累积，遇到 `0x0A` 才把该帧整段做 UTF-8 解码，再 `JSON.parse`。
+  - 半包：一个 LocalSocket message 可能只含一帧的一部分，剩余字节留在该连接缓冲；
+  - 粘包：一个 message 可能含多帧，全部依次解出；
+  - 多字节字符：切帧只看 `0x0A`，中文/emoji 被拆到两个 message 也不会乱码
+    （UTF-8 续字节范围为 0x80–0xBF，不可能出现 0x0A）；
+  - 空帧（连续分隔符）忽略。
+- 为什么不用裸 `EOF`：`EOF` 是普通文本，`params`/`result` 里出现 "EOF" 会把一帧截断或误解；
+  JSON 字符串里的换行会被 `JSON.stringify` 转义成 `\n` 两个字符，正常帧内不会出现裸 `0x0A`。
+- **旧协议已废弃**：`RPC_EOF = 'EOF'` 已从 `RpcProtocol.ets` 移除，两端不得再发送或按
+  `EOF` 文本分隔解析。帧实现见 `proxy_core/src/main/ets/core/RpcFraming.ets`。
+
+### 2.2 限长、并发与错误关闭策略（两端一致）
+
+| 限制 | 值 | 超限行为 |
+| --- | --- | --- |
+| 单帧上限 | 1 MiB = 1,048,576 字节 | 协议错误：断开该连接，记录错误码/字节数（不记录载荷） |
+| 单连接未分帧缓冲上限 | 2 MiB = 2,097,152 字节 | 同上，防止对端不发分隔符时无限缓冲 |
+| 客户端并发挂起请求 | 256 | 新请求立即 reject，不注册等待 |
+| 服务端单连接并发帧 | 64 | 该帧回 `{"key":<key>,"method":<method>,"error":"服务端繁忙，请稍后重试"}`，连接保留 |
+
+- 分帧超限后**无法安全重新同步**（后续 `0x0A` 可能只是超长 payload 的一部分），
+  两端都必须断开连接、清空半包、让该连接挂起请求失败。
+- 连接关闭、重连、`disconnect()` 时清空连接缓冲：旧连接的半包不能拼进新连接。
+- 帧边界完好但内容非法（非法 JSON / 缺少 `key` / `method` 非整数）：
+  - 客户端：丢弃该帧，不打印载荷；
+  - 服务端：回 `{"key":0,"method":1,"error":"RPC 请求格式错误"}`（method 固定为
+    QueryTunnelState），连接保留。
+- 日志脱敏：分帧错误只记录错误码与字节数；解析失败只记录帧长度；任何日志不得打印
+  凭据或完整响应/请求载荷。
+- 发送方向同样受限：客户端请求帧、服务端响应帧超过 1 MiB 都拒绝发送
+  （服务端改为回错误帧），避免对端按协议错误断开。
+
+### 2.3 并发与响应匹配
+
+- 同一连接可连续发送多个请求（pipelining）；服务端并发处理，响应**可以乱序**返回。
+- 响应用 `key` 匹配请求：客户端递增生成 `key`（> 0）并登记挂起请求，收到响应按 `key`
+  完成/失败；超时或断连后到达的响应直接忽略。
+- `key = 0` 是服务端主动推送（如 `SetLogObserver` 日志流），客户端分发给 `onMessage`
+  回调，不匹配挂起请求。
+- 每条连接独立缓冲，服务端在连接关闭时释放该连接的 framing 状态，避免半包随
+  `clientId` 复用串帧。
+
+### 2.4 Go 侧对齐要求（`proxy_core/src/flclash/ipc.go`）
+
+- 读：按累积字节找第一个 `\n`；单帧 > 1 MiB 或缓冲 > 2 MiB 时记录并关闭连接；
+  不要用 `conn.Read` 的单次返回值直接 `json.Unmarshal`（一次 Read 可能是半包或多帧）。
+- 写：每帧 JSON 后追加单个 `\n`（`json.NewEncoder(conn).Encode(v)` 自带换行），
+  不要再用 `append(res, []byte("EOF")...)`。
+- 并发：同一连接的多请求可并发处理、乱序写回，用 `key` 匹配；写操作需串行化
+  （单连接加写锁），避免多帧字节交错。
+
+### 2.5 请求
 
 ```json
 { "key": 1, "method": 5, "params": ["Group1", "Node1"] }
 ```
 
-### 响应
+### 2.6 响应
 
 ```json
 { "key": 1, "method": 5, "result": "{\"status\":\"ok\"}", "error": "" }

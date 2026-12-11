@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@ohos/hypium';
-import { keepLatestMonthlySnapshot, localTrafficMonth, MonthlyTrafficAccumulator } from '../main/ets/service/MonthlyTrafficRecorder';
+import { keepLatestMonthlySnapshot, localTrafficMonth, MonthlyTrafficAccumulator, TrafficCounters } from '../main/ets/service/MonthlyTrafficRecorder';
 
 export default function monthlyTrafficTests(): void {
   const december = new Date(2026, 11, 31, 23, 59, 58).getTime();
@@ -52,10 +52,10 @@ export default function monthlyTrafficTests(): void {
 
     it('sameSampleIncludesTrafficArrivingAfterLastPeriodicCapture', 0, () => {
       const ledger = new MonthlyTrafficAccumulator();
-      const baseline = { up: 155, down: 500 };
+      const baseline: TrafficCounters = { up: 155, down: 500 };
       ledger.begin('a', baseline, december);
       ledger.observe('a', { up: 180, down: 570 }, december);
-      const sameSample = { up: 220, down: 680 };
+      const sameSample: TrafficCounters = { up: 220, down: 680 };
       ledger.observe('a', sameSample, december);
       const monthly = ledger.snapshot(december).rows[0];
       expect(monthly.upload).assertEqual(sameSample.up - baseline.up);

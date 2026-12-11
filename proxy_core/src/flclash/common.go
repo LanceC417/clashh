@@ -1,13 +1,17 @@
+//go:build ohos && cgo
+
 // common.go：公共工具函数
 package main
 
 import (
 	"clashh/core/state"
-	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
-	"github.com/metacubex/mihomo/adapter/outbound"
+	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
@@ -84,39 +88,114 @@ func toExternalProvider(p P.ProxyProvider) (*ExternalProvider, error) {
 
 	return &ExternalProvider{
 		Name:        p.Name(),
-		Type:        providerType,
 		Proxies:     proxies,
+		Type:        providerType,
 		VehicleType: vehicleType,
 	}, nil
 }
 
-// decorationConfig：装饰配置（覆盖 TUN/DNS 等运行时参数）
-func decorationConfig(profileId string, cfg config.RawConfig) *config.RawConfig {
-	// 覆盖 TUN 配置：路由由鸿蒙系统管理，关闭 auto-route
-	cfg.Tun.Enable = true
-	cfg.Tun.AutoRoute = false
-	cfg.Tun.AutoDetectInterface = false
-	// 用户填写自定义上游 DNS 时覆盖订阅；留空则保留订阅自身的 DNS 配置。
-	if servers := parseDnsServers(state.CurrentState.SystemDns); len(servers) > 0 {
-		cfg.DNS.Enable = true
-		cfg.DNS.NameServer = servers
-	}
-	return &cfg
+// 配置与生命周期状态：
+//   - currentConfig 是“期望配置”，StartListener 据此重建代理监听器；
+//   - lastAppliedRaw 保存最近一次成功下发的原始配置，DNS 变更时无需重读磁盘；
+//   - lastAppliedSelections 保存已生效的显式选择和等待动态节点恢复的手动选择。
+//   - configLock 保护 currentConfig，applyLock 串行化配置/选择/DNS 应用。
+var (
+	configLock            sync.RWMutex
+	currentConfig         *config.Config
+	lastAppliedRaw        *config.RawConfig
+	lastAppliedSelections map[string]string
+	applyLock             sync.Mutex
+)
+
+// getCurrentConfig：返回当前期望配置（可能为 nil）
+func getCurrentConfig() *config.Config {
+	configLock.RLock()
+	defer configLock.RUnlock()
+	return currentConfig
 }
 
-// applyConfig：应用配置到 mihomo 内核
+// runtimeSafeConfig：生成传给 executor 的副本。
+// 内核运行中时沿用当前 Inbound（端口/TUN/Tuic/auth），使 executor 内部的
+// updateListeners/updateTun 成为 no-op；代理、规则、DNS 等仍按新配置更新。
+// 未运行时清空 Inbound 与自定义 Listeners，避免 applyConfig 抢建 TUN/端口。
+func runtimeSafeConfig(cfg *config.Config) *config.Config {
+	effective := *cfg
+	general := *cfg.General
+	if coreIsRunning() {
+		general.Inbound = executor.GetGeneral().Inbound
+		effective.Listeners = cfg.Listeners
+	} else {
+		general.Inbound = config.Inbound{}
+		effective.Listeners = nil
+	}
+	effective.General = &general
+	return &effective
+}
+
 func applyConfig(rawConfig *config.RawConfig) error {
+	return applyConfigWithSelections(rawConfig, nil)
+}
+
+func applyConfigWithSelections(rawConfig *config.RawConfig, selected map[string]string) error {
+	applyLock.Lock()
+	defer applyLock.Unlock()
+	return applyConfigLocked(rawConfig, selected, state.CurrentState.SystemDns)
+}
+
+// DNS/selection callers serialize via applyLock so a reload cannot clobber
+// the proxy choice or accidentally replay another profile's app-composed config.
+func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, customDNS string) error {
+
+	if homeDir == "" {
+		return fmt.Errorf("内核尚未初始化")
+	}
 	// 确保 homeDir 存在
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		return err
 	}
 
-	cfg, err := config.ParseRawConfig(rawConfig)
+	cfg, err := config.ParseRawConfig(runtimeProfileWithDNS(*rawConfig, customDNS))
 	if err != nil {
 		return err
 	}
 
-	executor.ApplyConfig(cfg, true)
+	configLock.Lock()
+	currentConfig = cfg
+	configLock.Unlock()
+
+	executor.ApplyConfig(runtimeSafeConfig(cfg), true) // Apply the optional legacy cache first.
+	lastAppliedSelections = applyExplicitSelections(cfg.Proxies, selected)
+	lastAppliedRaw = rawConfig
+
+	// 运行中：executor 只更新代理/规则/DNS，代理监听器按新配置重建一次（不碰 TUN）。
+	if coreIsRunning() {
+		runLock.Lock()
+		if coreIsRunning() {
+			updateListenersLocked(false)
+		}
+		runLock.Unlock()
+	}
+	return nil
+}
+
+// updateSystemDns：显式更新上游 DNS。
+// 语义：记录 SystemDns；仅在值变化且已加载配置时重载当前配置；始终清缓存，
+// 避免 App 每次 updateConfig 后的重复全量 apply（性能审计目标）。
+func updateSystemDns(dnsList string) error {
+	applyLock.Lock()
+	defer applyLock.Unlock()
+	trimmed := strings.TrimSpace(dnsList)
+	if trimmed != state.CurrentState.SystemDns {
+		if lastAppliedRaw != nil {
+			if err := applyConfigLocked(lastAppliedRaw, lastAppliedSelections, trimmed); err != nil {
+				return err
+			}
+		}
+		state.CurrentState.SystemDns = trimmed
+	}
+
+	resolver.ClearCache()
+	resolver.ResetConnection()
 	return nil
 }
 
@@ -131,8 +210,3 @@ func initHomeDir(path string) {
 	C.SetHomeDir(homeDir)
 	C.SetConfig(filepath.Join(homeDir, "config.yaml"))
 }
-
-// 编译期使用 outbound，防止未引用
-var _ = outbound.NewDirect
-var _ = tunnel.Tunnel
-var _ = json.Marshal

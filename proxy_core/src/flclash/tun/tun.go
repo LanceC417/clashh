@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/metacubex/mihomo/constant"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/listener/sing_tun"
 	"github.com/metacubex/mihomo/log"
@@ -27,12 +26,15 @@ type Props struct {
 	Dns6     string `json:"dns6"`
 }
 
-// Start：启动 TUN 隧道
-// fd：系统 VPN 虚拟网卡的文件描述符
-// device：网卡名
-// stack：协议栈（system/gvisor/mixed）
-// dnsHijack：DNS 劫持地址列表
-func Start(fd int, device string, stack constant.TUNStack, dnsHijack []string) (*sing_tun.Listener, error) {
+// Start：用系统 VPN 的 fd 启动 TUN。
+// options 来自当前生效配置的 tun 段（device/dns-hijack/mtu 等）；
+// 路由与网卡地址由鸿蒙 VPN 服务管理，因此这里强制关闭 auto-route/auto-detect-interface，
+// 并用 state 中的 TunIp 覆盖地址。fd<=0 由调用方拦截，这里再兜底一次。
+func Start(fd int, options LC.Tun) (*sing_tun.Listener, error) {
+	if fd <= 0 {
+		return nil, net.InvalidAddrError("invalid tun fd")
+	}
+
 	var prefix4 []netip.Prefix
 	inet4Prefix4, err := netip.ParsePrefix(state.CurrentState.TunIp)
 	if err == nil {
@@ -56,23 +58,9 @@ func Start(fd int, device string, stack constant.TUNStack, dnsHijack []string) (
 		prefix6 = append(prefix6, tempPrefix6)
 	}
 
-	if len(dnsHijack) == 0 {
-		dnsHijack = append(dnsHijack, net.JoinHostPort(state.GetDnsServerAddress(), "53"))
-	}
-
-	options := LC.Tun{
-		Enable:              true,
-		Device:              device,
-		Stack:               stack,
-		DNSHijack:           dnsHijack,
-		AutoRoute:           false, // 路由由鸿蒙系统 VPN 管理
-		AutoDetectInterface: false,
-		Inet4Address:        prefix4,
-		Inet6Address:        prefix6,
-		MTU:                 1400,
-		FileDescriptor:      fd, // 直接使用系统 VPN 的 fd
-	}
-
+	// The OS owns this descriptor and the interface. Do not pass a desktop
+	// profile's auto-redirect, route/UID filters, device name or GSO settings.
+	options = externalTunOptions(fd, options, prefix4, prefix6)
 	listener, err := sing_tun.New(options, tunnel.Tunnel)
 	if err != nil {
 		log.Errorln("startTUN 启动失败: %v", err)

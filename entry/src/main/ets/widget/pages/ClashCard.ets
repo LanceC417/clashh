@@ -50,6 +50,8 @@ struct ClashCard {
   @LocalStorageProp('formId') formId: string = '';
   @LocalStorageProp('dimension') dimension: string = '1*2';
   @LocalStorageProp('connected') connected: boolean = false;
+  /** 状态证据未知（系统查询失败）：显示「状态核对中」，不冒充已连接/已断开。 */
+  @LocalStorageProp('checking') checking: boolean = true;
   /** 用户想连但系统 VPN 已被停止：卡片给「已断开 · 点此恢复」而不是静默翻灯。 */
   @LocalStorageProp('dropped') dropped: boolean = false;
   /** 正在自动恢复：短暂显示「恢复中…」。 */
@@ -126,7 +128,8 @@ struct ClashCard {
 
   private delayColor(delay: number): Resource {
     if (delay <= 0) {
-      return $r('app.color.text_tertiary');
+      // 「--」占位也是 11fp 小字：用 text_secondary，避免玻璃底上的低对比。
+      return $r('app.color.text_secondary');
     }
     // 卡片专用色：全局 success/warning/error 在深色壁纸上太暗，深浅各配一套。
     if (delay < 120) {
@@ -136,6 +139,11 @@ struct ClashCard {
       return $r('app.color.card_delay_mid');
     }
     return $r('app.color.card_delay_bad');
+  }
+
+  /** 只有拿到「已连接」证据且不在核对中时，才画成连接态。 */
+  private connectedVisual(): boolean {
+    return this.connected && !this.checking;
   }
 
   /**
@@ -219,7 +227,8 @@ struct ClashCard {
       .opacity(0)
       .hitTestBehavior(HitTestMode.None)
       .onDateChange((value: number): void => {
-        if (!this.connected) {
+        // 核对中不需要对账：下一次真实刷新会给出确定态。
+        if (!this.connected || this.checking) {
           return;
         }
         const minutes: number = Math.floor(value / 60);
@@ -273,11 +282,11 @@ struct ClashCard {
   RocketMark(size: number, rightMargin: number, topMargin: number) {
     Stack() {
       Circle({ width: size, height: size })
-        .fill(this.connected ? $r('app.color.brand') : $r('app.color.card_rocket_off_bg'))
+        .fill(this.connectedVisual() ? $r('app.color.brand') : $r('app.color.card_rocket_off_bg'))
       Image($r('app.media.ic_rocket'))
         .width(size * 0.6)
         .height(size * 0.6)
-        .fillColor(this.connected ? $r('app.color.container_background') : $r('app.color.text_tertiary'))
+        .fillColor(this.connectedVisual() ? $r('app.color.container_background') : $r('app.color.text_secondary'))
     }
     .width(size)
     .height(size)
@@ -294,7 +303,7 @@ struct ClashCard {
       if (this.delayBusy) {
         Text($r('app.string.card_testing'))
           .fontSize(11)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
       } else {
         Text($r('app.string.card_test_delay'))
           .fontSize(11)
@@ -316,8 +325,9 @@ struct ClashCard {
   }
 
   /**
-   * 小字状态行，优先级：恢复中 > 手动切换中 > 已断开待恢复 > 节点名。
+   * 小字状态行，优先级：恢复中 > 手动切换中 > 状态核对中 > 已断开待恢复 > 节点名。
    * busy 必须压过 dropped：从「已断开」点火箭重连时应该显示「切换中…」。
+   * checking 表示证据未知：显示「状态核对中」，不能装成已连接或已断开。
    * 「恢复中」与「已断开」都给出可操作的文案，避免出现「状态莫名变了」却没有解释。
    */
   @Builder
@@ -331,6 +341,13 @@ struct ClashCard {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     } else if (this.busy) {
       Text($r('app.string.card_busy'))
+        .fontSize(size)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    } else if (this.checking) {
+      Text($r('app.string.home_checking'))
         .fontSize(size)
         .fontColor($r('app.color.text_secondary'))
         .width('100%')
@@ -415,28 +432,42 @@ struct ClashCard {
         if (this.reconnecting) {
           Text($r('app.string.card_reconnecting'))
             .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        } else if (this.busy) {
+          Text($r('app.string.card_busy'))
+            .fontSize(10)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        } else if (this.checking) {
+          Text($r('app.string.home_checking'))
+            .fontSize(10)
+            .fontColor($r('app.color.text_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
         } else if (this.dropped) {
           Text($r('app.string.card_dropped_hint'))
             .fontSize(9)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
         } else if (this.nodeCount === 0) {
           Text($r('app.string.card_no_nodes'))
             .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
         } else {
           Text($r('app.string.card_enter_hint'))
             .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
@@ -476,11 +507,11 @@ struct ClashCard {
       } else {
         Text('—')
           .fontSize(12)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
           .layoutWeight(1)
         Text('—')
           .fontSize(11)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
       }
     }
     .width('100%')

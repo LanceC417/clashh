@@ -1,5 +1,10 @@
 import vpnPresenceTests from './VpnPresence.test';
 import monthlyTrafficTests from './MonthlyTraffic.test';
+import rpcFramingTests from './RpcFraming.test';
+import trafficLedgerTests from './TrafficLedger.test';
+import configImportTests from './ConfigImport.test';
+import vpnStateTests from './VpnState.test';
+import toolsRequestsTests from './ToolsRequests.test';
 import { describe, it, expect } from '@ohos/hypium';
 import { isHttpSubscription, normalizeProfileInput } from '../main/ets/service/ProfileInput';
 import { applyDomesticDirectRules } from '../main/ets/service/DomesticDirectRules';
@@ -9,6 +14,11 @@ import { maskHost, maskSubscriptionUrl, sanitizeLogPayload } from '../main/ets/s
 export default function profileInputTest() {
   monthlyTrafficTests();
   vpnPresenceTests();
+  rpcFramingTests();
+  trafficLedgerTests();
+  configImportTests();
+  vpnStateTests();
+  toolsRequestsTests();
   describe('ProfileInput', () => {
     it('trimsScannedSubscription', 0, () => {
       expect(normalizeProfileInput('  https://example.com/sub  ')).assertEqual('https://example.com/sub');
@@ -79,7 +89,7 @@ export default function profileInputTest() {
       expect(result.rules[0]).assertEqual('DOMAIN,api.example.cn,PROXY');
       expect(result.rules[1]).assertEqual('DOMAIN-SUFFIX,cn,DIRECT');
       expect(result.rules[2]).assertEqual('GEOSITE,cn,DIRECT');
-      expect(result.rules[3]).assertEqual('GEOIP,CN,DIRECT');
+      expect(result.rules[3]).assertEqual('GEOIP,CN,DIRECT,no-resolve');
       expect(result.rules[4]).assertEqual('GEOSITE,CN,PROXY');
     });
 
@@ -103,7 +113,7 @@ export default function profileInputTest() {
       ]);
       expect(result.insertedRules.length).assertEqual(2);
       expect(result.rules[0]).assertEqual('DOMAIN-SUFFIX,cn,DIRECT');
-      expect(result.rules[1]).assertEqual('GEOIP,CN,DIRECT');
+      expect(result.rules[1]).assertEqual('GEOIP,CN,DIRECT,no-resolve');
       expect(result.rules[2]).assertEqual('GEOSITE , cn , direct');
     });
 

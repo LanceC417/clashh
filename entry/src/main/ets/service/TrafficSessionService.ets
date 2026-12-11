@@ -15,7 +15,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { MonthlyProfileTraffic, MonthlyTrafficSnapshot, keepLatestMonthlySnapshot, readMonthlyTraffic } from './MonthlyTrafficRecorder';
+import { MonthlyProfileTraffic, MonthlyTrafficGap, MonthlyTrafficSnapshot, keepLatestMonthlySnapshot, readMonthlyTraffic } from './MonthlyTrafficRecorder';
 import {
   APP_ATTRIBUTION_UNAVAILABLE_REASON,
   ClashClient,
@@ -36,7 +36,7 @@ import {
   resolveSessionAnchor
 } from 'proxy_core';
 
-export { MonthlyProfileTraffic } from './MonthlyTrafficRecorder';
+export { MonthlyProfileTraffic, MonthlyTrafficGap } from './MonthlyTrafficRecorder';
 
 /** 隧道状态响应（与 ClashVpnAbility 一致）。 */
 interface TunnelState {
@@ -87,6 +87,8 @@ export interface SessionTrafficState {
   sessionDown: number;
   trafficMonth: string;
   monthlyTraffic: MonthlyProfileTraffic[];
+  /** 本月跨月采样缺口（字节已知、月份无法归属，未计入月度行） */
+  monthlyGaps: MonthlyTrafficGap[];
   byEgress: SessionTrafficDimension[];
   byRule: SessionTrafficDimension[];
   residualUp: number;
@@ -99,20 +101,27 @@ export interface SessionTrafficState {
   attributedDown: number;
   unattributedUp: number;
   unattributedDown: number;
+  /** 本次刷新短错/未知：会话字段为上次已知值，不是归零 */
+  stale: boolean;
+  /** 短错原因（仅用于提示/日志，空串表示正常） */
+  lastError: string;
+  /** 月账本暂不可读或 RPC 尚未就绪：monthlyTraffic 可能是上次已知值 */
+  monthlyStale: boolean;
 }
 
 function emptySessionTrafficState(): SessionTrafficState {
   return {
     connected: false, sessionId: '',
     up: 0, down: 0, sessionUp: 0, sessionDown: 0,
-    trafficMonth: '', monthlyTraffic: [],
+    trafficMonth: '', monthlyTraffic: [], monthlyGaps: [],
     byEgress: [], byRule: [],
     residualUp: 0, residualDown: 0,
     activeFlows: 0, closedFlows: 0,
     appAttributionAvailable: false,
     appAttributionReason: APP_ATTRIBUTION_UNAVAILABLE_REASON,
     attributedUp: 0, attributedDown: 0,
-    unattributedUp: 0, unattributedDown: 0
+    unattributedUp: 0, unattributedDown: 0,
+    stale: false, lastError: '', monthlyStale: false
   };
 }
 
@@ -163,7 +172,14 @@ export class TrafficSessionService {
   private baselines: Record<string, SessionByteBaseline> = {};
   /** 跨进程会话锚点缓存（扩展进程在 VPN 启动成功点写入，见 writeSessionAnchor）。 */
   private anchor: SessionAnchor | null = null;
-  private monthlySnapshot: MonthlyTrafficSnapshot = { month: '', rows: [] };
+  private monthlySnapshot: MonthlyTrafficSnapshot = { month: '', rows: [], gaps: [] };
+  /** 月账本读取是否处于未知态（保留上次已知值，不归零） */
+  private monthlyStale: boolean = false;
+  /** UI 进程账本文件读取节流：5s 内不重复读盘 */
+  private lastMonthlyDiskReadAt: number = 0;
+  /** 最近一次 RPC 月快照时间；连接中优先用扩展进程快照，不读盘 */
+  private lastMonthlyRpcAt: number = 0;
+  private readonly monthlyDiskReadIntervalMs: number = 5000;
 
   /** 未连接时的统一空状态（ArkTS 不支持对象 spread，逐字段构造）。 */
   private disconnectedState(): SessionTrafficState {
@@ -171,8 +187,88 @@ export class TrafficSessionService {
     s.connected = false;
     s.trafficMonth = this.monthlySnapshot.month;
     s.monthlyTraffic = this.monthlySnapshot.rows;
+    s.monthlyGaps = this.monthlySnapshot.gaps;
+    s.monthlyStale = this.monthlyStale;
     return s;
   }
+
+  /** 短错/未知态：保留上次已知会话字段，只标记 stale，不把流量或月累计归零。 */
+  private staleState(reason: string): SessionTrafficState {
+    const prev: SessionTrafficState = this.lastState;
+    return {
+      connected: prev.connected,
+      sessionId: prev.sessionId,
+      up: prev.up,
+      down: prev.down,
+      sessionUp: prev.sessionUp,
+      sessionDown: prev.sessionDown,
+      trafficMonth: this.monthlySnapshot.month,
+      monthlyTraffic: this.monthlySnapshot.rows,
+      monthlyGaps: this.monthlySnapshot.gaps,
+      byEgress: prev.byEgress,
+      byRule: prev.byRule,
+      residualUp: prev.residualUp,
+      residualDown: prev.residualDown,
+      activeFlows: prev.activeFlows,
+      closedFlows: prev.closedFlows,
+      appAttributionAvailable: prev.appAttributionAvailable,
+      appAttributionReason: prev.appAttributionReason,
+      attributedUp: prev.attributedUp,
+      attributedDown: prev.attributedDown,
+      unattributedUp: prev.unattributedUp,
+      unattributedDown: prev.unattributedDown,
+      stale: true,
+      lastError: reason,
+      monthlyStale: this.monthlyStale
+    };
+  }
+
+  /** 短错时：连接过的保留上次值；从未连接过则仍是真实的未连接状态，不制造 stale。 */
+  private emitUnavailable(reason: string): void {
+    if (this.lastState.connected) {
+      this.emit(this.staleState(reason));
+    } else {
+      this.emit(this.disconnectedState());
+    }
+  }
+
+  /** 账本文件每 5s 最多读一次；连接中且 RPC 月快照可用时完全不读盘。 */
+  private async refreshMonthlyFromDisk(now: number): Promise<void> {
+    if (!this.context) {
+      return;
+    }
+    this.lastMonthlyDiskReadAt = now;
+    const disk: MonthlyTrafficSnapshot = await readMonthlyTraffic(this.context);
+    if (disk.month === '') {
+      // 读取失败/损坏：保留上次已知账本与展示值，不把本月写成 0。
+      this.monthlyStale = true;
+      return;
+    }
+    this.monthlyStale = false;
+    this.monthlySnapshot = keepLatestMonthlySnapshot(this.monthlySnapshot, disk, now);
+  }
+
+  /** 未连接时，仅当月账本确实变化才推送，避免每秒重复 emit 造成页面重绘。 */
+  private monthlyStateChanged(previous: SessionTrafficState): boolean {
+    if (previous.trafficMonth !== this.monthlySnapshot.month ||
+      previous.monthlyGaps.length !== this.monthlySnapshot.gaps.length ||
+      previous.monthlyStale !== this.monthlyStale) {
+      return true;
+    }
+    const rows: MonthlyProfileTraffic[] = this.monthlySnapshot.rows;
+    if (previous.monthlyTraffic.length !== rows.length) {
+      return true;
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const before: MonthlyProfileTraffic = previous.monthlyTraffic[i];
+      const row: MonthlyProfileTraffic = rows[i];
+      if (before.profileId !== row.profileId || before.upload !== row.upload || before.download !== row.download) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private baselinesLoaded: boolean = false;
   private lastUp: number = 0;
   private lastDown: number = 0;
@@ -237,19 +333,25 @@ export class TrafficSessionService {
       this.emit(this.disconnectedState());
       return;
     }
-    const diskMonthly = await readMonthlyTraffic(this.context);
-    this.monthlySnapshot = keepLatestMonthlySnapshot(this.monthlySnapshot, diskMonthly, Date.now());
+    const nowMs: number = Date.now();
+    const clientConnected: boolean = this.client.getState() === ClashClientState.Connected;
+    const recentRpcMonthly: boolean = this.lastMonthlyRpcAt > 0 && nowMs - this.lastMonthlyRpcAt < 3000;
+    // 连接中且 RPC 月快照可用时不读账本文件；否则最多 5s 读一次，避免 UI 进程每秒读盘。
+    if (!recentRpcMonthly && nowMs - this.lastMonthlyDiskReadAt >= this.monthlyDiskReadIntervalMs) {
+      await this.refreshMonthlyFromDisk(nowMs);
+    }
     // Publish a usable (or expired) monthly bucket before potentially slow RPC reconnect
     // while disconnected. Page readers do not need to wait for a live tunnel.
-    if (!this.lastState.connected && this.lastState.trafficMonth !== this.monthlySnapshot.month) {
+    if (!this.lastState.connected && this.monthlyStateChanged(this.lastState)) {
       this.emit(this.disconnectedState());
     }
-    if (this.client.getState() !== ClashClientState.Connected) {
+    if (!clientConnected) {
       try {
         await this.client.connect(this.context);
       } catch (e) {
         console.warn('[TrafficSessionService] 内核未连接: ' + (e as Error).message);
-        this.emit(this.disconnectedState());
+        // 短错：连接过的保留上次值/未知态，不把流量或月累计归零。
+        this.emitUnavailable('内核未连接: ' + (e as Error).message);
         return;
       }
     }
@@ -274,7 +376,16 @@ export class TrafficSessionService {
       const sample = JSON.parse(connRaw) as TrafficAccountingSample;
       // A standalone legacy response can still show session traffic, but must not
       // mix its counter with a stale monthly snapshot collected independently.
-      this.monthlySnapshot = sample.monthly ?? { month: '', rows: [] };
+      if (sample.monthly && sample.monthly.month && sample.monthly.month.length > 0) {
+        // 扩展进程账本快照与连接总量同瞬，是月累计的权威来源；
+        // 月份部分用单调守卫，避免时钟回退把已累计月份清空。
+        this.monthlySnapshot = keepLatestMonthlySnapshot(this.monthlySnapshot, sample.monthly, nowMs);
+        this.lastMonthlyRpcAt = nowMs;
+        this.monthlyStale = false;
+      } else {
+        // 旧版响应或账本尚未就绪：保留上次已知值，不把本月累计显示成 0。
+        this.monthlyStale = true;
+      }
       const payload = JSON.parse(sample.connections ?? connRaw) as ConnectionsPayload;
       // A tracks the whole open tunnel even if C assigns bytes to subsequent profiles.
       // Treat only the same live RPC anchor as authoritative across a hot switch.
@@ -285,15 +396,16 @@ export class TrafficSessionService {
       await this.ensureBaselinesLoaded();
       // m01272：会话身份只认生产层锚点（VPN 启动成功点写入，不可变），
       // 不再用挂钟反推纪元；基线取锚点启动字节，晚加入/重启不丢字节。
-      const nowMs: number = Date.now();
+      const sessionNowMs: number = Date.now();
       let resolution: SessionResolution | null = resolveSessionAnchor({
         tunnelRunning: true, profileId: profileId,
-        runtimeMs: runtimeMs, nowMs: nowMs,
+        runtimeMs: runtimeMs, nowMs: sessionNowMs,
         anchor: anchor, persisted: null,
         curUp: upTotal, curDown: downTotal
       });
       if (!resolution) {
-        this.emit(this.disconnectedState());
+        // 会话尚未就绪（锚点/基线暂不可得）：保留上次已知值并标记未知，不归零当月累计。
+        this.emitUnavailable('会话统计尚未就绪');
         return;
       }
       if (!resolution.anchored) {
@@ -302,7 +414,7 @@ export class TrafficSessionService {
         if (persisted) {
           const retry: SessionResolution | null = resolveSessionAnchor({
             tunnelRunning: true, profileId: profileId,
-            runtimeMs: runtimeMs, nowMs: nowMs,
+            runtimeMs: runtimeMs, nowMs: sessionNowMs,
             anchor: anchor, persisted: persisted,
             curUp: upTotal, curDown: downTotal
           });
@@ -349,7 +461,8 @@ export class TrafficSessionService {
       this.emit(this.buildState(true, sessionId, upTotal, downTotal));
     } catch (e) {
       console.error('[TrafficSessionService] 刷新失败: ' + (e as Error).message);
-      this.emit(this.disconnectedState());
+      // 短错/超时：保留上次会话值与月累计，标记 stale；下次成功刷新自动恢复。
+      this.emitUnavailable('刷新失败: ' + (e as Error).message);
     }
   }
 
@@ -370,6 +483,7 @@ export class TrafficSessionService {
       sessionDown: session.download,
       trafficMonth: this.monthlySnapshot.month,
       monthlyTraffic: this.monthlySnapshot.rows,
+      monthlyGaps: this.monthlySnapshot.gaps,
       byEgress: sessionTrafficRowsOf(mergedEgress),
       byRule: sessionTrafficRowsOf(mergedRule),
       residualUp: residual.upload,
@@ -381,7 +495,10 @@ export class TrafficSessionService {
       attributedUp: attribution.appAttributed.upload,
       attributedDown: attribution.appAttributed.download,
       unattributedUp: attribution.unattributed.upload,
-      unattributedDown: attribution.unattributed.download
+      unattributedDown: attribution.unattributed.download,
+      stale: false,
+      lastError: '',
+      monthlyStale: this.monthlyStale
     };
   }
 

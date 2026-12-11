@@ -10,8 +10,8 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepository';
-import { isHttpSubscription, normalizeProfileInput } from '../service/ProfileInput';
-import { isShareLinkPayload } from '../service/ShareLinkParser';
+import { inspectSubscriptionUrl, isHttpSubscription, normalizeProfileInput, shouldRestoreCurrentProfile } from '../service/ProfileInput';
+import { isShareLinkPayload, ShareLinkConvertError } from '../service/ShareLinkParser';
 import { ensureCoreProfile } from '../service/CoreSession';
 import { EdgeToEdgeScroll, ScrollInsets } from '../common/EdgeToEdgeScroll';
 import { isWidePhoneBreakpoint } from '../common/breakpoint/BreakPointSystem2D';
@@ -57,10 +57,16 @@ export struct ConfigurationPage {
 
   async refresh(): Promise<void> {
     try {
-      const data: ProfileStoreData = await this.getRepository().list();
+      const repository = this.getRepository();
+      const data: ProfileStoreData = await repository.list();
       this.profiles = data.profiles;
       this.currentUid = data.current;
       this.loadError = '';
+      // 索引损坏后从备份/配置文件恢复时提示一次，避免用户以为配置被清空。
+      const warning = repository.takeIndexWarning();
+      if (warning.length > 0) {
+        this.toast(warning);
+      }
     } catch (e) {
       // 只记录错误类型，不记录订阅地址等私密端点。
       console.error('[ConfigurationPage] 读取配置失败: ' + (e as Error).message);
@@ -118,7 +124,7 @@ export struct ConfigurationPage {
     }
   }
 
-  /** 从链接导入：HTTP(S) 走订阅下载，节点分享链接在本地转成 Clash 配置 */
+  /** 从链接导入：HTTPS 走订阅下载，节点分享链接在本地转成 Clash 配置 */
   async importFromUrl(): Promise<void> {
     const value = normalizeProfileInput(this.urlInput);
     if (!value) {
@@ -130,19 +136,37 @@ export struct ConfigurationPage {
       this.toast('无法识别：请填写订阅地址或节点分享链接');
       return;
     }
+    let allowInsecureHttp = false;
+    if (subscription) {
+      const urlInfo = inspectSubscriptionUrl(value);
+      if (!urlInfo.valid) {
+        if (!urlInfo.secure && urlInfo.host.length > 0) {
+          // http 只在用户明确确认风险后才放行，不做静默降级。
+          const riskConfirmed = await this.confirm('该订阅地址使用 http 明文传输，订阅凭据可能被窃听。仍要继续吗？');
+          if (!riskConfirmed) {
+            this.toast('已取消导入');
+            return;
+          }
+          allowInsecureHttp = true;
+        } else {
+          this.toast(urlInfo.reason);
+          return;
+        }
+      }
+    }
     this.loading = true;
     try {
       const repository = this.getRepository();
       const profile = subscription
-        ? await repository.importFromUrl(value)
+        ? await repository.importFromUrl(value, allowInsecureHttp)
         : await repository.importFromShareLinks(value);
       await this.activateProfile(profile.uid, '已导入并启用: ' + profile.name);
       this.urlInput = '';
-      await this.refresh();
     } catch (e) {
-      this.toast('导入失败: ' + (e as Error).message);
+      this.showImportFailure(e as Error);
     } finally {
       this.loading = false;
+      await this.refresh();
     }
   }
 
@@ -156,8 +180,7 @@ export struct ConfigurationPage {
         await this.refresh();
       }
     } catch (e) {
-      console.error('[ConfigurationPage] 文件导入失败:', (e as Error).message);
-      this.toast('文件导入失败: ' + (e as Error).message);
+      this.showImportFailure(e as Error);
     }
   }
 
@@ -165,33 +188,124 @@ export struct ConfigurationPage {
     await this.activateProfile(uid, '已启用');
   }
 
+  /**
+   * 启用/切换配置：必须等内核 Load 成功后才把 current 持久化。
+   * 失败时把索引 current 复原为原配置并尽力让内核重新加载原配置；
+   * 新导入的配置本体已经保存，不会因为启用失败而丢失。
+   */
   private async activateProfile(uid: string, successMessage: string): Promise<void> {
+    const repository = this.getRepository();
+    const previousUid = this.currentUid;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
-      await this.getRepository().setCurrent(uid);
-      this.currentUid = uid;
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.client = await ensureCoreProfile(context, uid, true);
+      await repository.setCurrent(uid);
+      this.currentUid = uid;
       this.toast(successMessage);
     } catch (e) {
-      // current 已写入时仍然保留选择，代理页会提供明确的重试入口。
-      console.error('[ConfigurationPage] 配置加载失败:', (e as Error).message);
-      this.toast('配置已保存，但加载失败: ' + (e as Error).message);
+      const message = (e as Error).message;
+      console.error('[ConfigurationPage] 配置加载失败: ' + message);
+      const hadPrevious = shouldRestoreCurrentProfile(previousUid, uid);
+      if (hadPrevious) {
+        // 先复原索引 current，再尽力恢复内核里正在使用的旧配置。
+        try {
+          await repository.setCurrent(previousUid);
+        } catch (restoreIndexError) {
+          console.warn('[ConfigurationPage] 复原当前配置指针失败: ' + (restoreIndexError as Error).message);
+        }
+        this.currentUid = previousUid;
+        try {
+          this.client = await ensureCoreProfile(context, previousUid, true);
+        } catch (restoreError) {
+          console.warn('[ConfigurationPage] 恢复原配置失败: ' + (restoreError as Error).message);
+        }
+      }
+      this.showActivationFailure(message, hadPrevious);
+      await this.refresh();
+    }
+  }
+
+  /** 分享链接批量导入失败时，逐条列出每一行的失败原因（对话框可滚动，不丢弃明细）。 */
+  private describeImportFailure(error: Error): string {
+    if (error instanceof ShareLinkConvertError && error.errors.length > 0) {
+      const lines: string[] = [];
+      for (let i = 0; i < error.errors.length; i++) {
+        const item = error.errors[i];
+        const scheme = item.scheme.length > 0 ? item.scheme : '未知协议';
+        const prefix = item.line > 0 ? `第 ${item.line} 条（${scheme}）：` : '';
+        lines.push(prefix + item.reason);
+      }
+      return `有 ${error.errors.length} 条分享链接无法解析：\n` + lines.join('\n');
+    }
+    return error.message.length > 0 ? error.message : '未知错误';
+  }
+
+  /** 导入失败用对话框展示完整原因（含逐条分享链接错误），toast 放不下多行文本。 */
+  private showImportFailure(error: Error): void {
+    const message = this.describeImportFailure(error);
+    console.error('[ConfigurationPage] 导入失败: ' + message);
+    try {
+      showClashDialog(this.getUIContext(), {
+        title: '导入失败',
+        message: message,
+        buttons: [{ text: '知道了', color: '#E84026' }]
+      }).catch(() => {});
+    } catch (dialogError) {
+      this.toast('导入失败: ' + message);
+    }
+  }
+
+  private showActivationFailure(message: string, hadPrevious: boolean): void {
+    const hint = hadPrevious ? '已保留原配置。' : '配置已保存，可稍后在列表中重试启用。';
+    try {
+      showClashDialog(this.getUIContext(), {
+        title: '启用失败',
+        message: message + '\n' + hint,
+        buttons: [{ text: '知道了', color: '#E84026' }]
+      }).catch(() => {});
+    } catch (dialogError) {
+      this.toast('启用失败: ' + message);
     }
   }
 
   async updateProfile(profile: Profile): Promise<void> {
+    let allowInsecureHttp = false;
+    const profileUrl = profile.url;
+    if (profile.type === ProfileType.Remote && profileUrl !== undefined) {
+      const urlInfo = inspectSubscriptionUrl(profileUrl);
+      if (!urlInfo.valid) {
+        if (!urlInfo.secure && urlInfo.host.length > 0) {
+          const riskConfirmed = await this.confirm('该订阅地址使用 http 明文传输，订阅凭据可能被窃听。仍要继续更新吗？');
+          if (!riskConfirmed) {
+            this.toast('已取消更新');
+            return;
+          }
+          allowInsecureHttp = true;
+        } else {
+          this.toast(urlInfo.reason);
+          return;
+        }
+      }
+    }
     try {
-      await this.getRepository().update(profile);
-      if (profile.uid === this.currentUid) {
+      await this.getRepository().update(profile, allowInsecureHttp);
+    } catch (e) {
+      console.error('[ConfigurationPage] 更新订阅失败:', (e as Error).message);
+      this.toast('更新失败: ' + (e as Error).message);
+      return;
+    }
+    // 文件已经更新成功，重新加载失败不应被误报成“更新失败”，否则用户可能重复下载覆盖。
+    let reloadError = '';
+    if (profile.uid === this.currentUid) {
+      try {
         const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
         this.client = await ensureCoreProfile(context, profile.uid, true);
+      } catch (e) {
+        reloadError = (e as Error).message;
       }
-      this.toast('已更新');
-      await this.refresh();
-    } catch (e) {
-      console.error('[ConfigurationPage] 更新失败:', (e as Error).message);
-      this.toast('更新失败: ' + (e as Error).message);
     }
+    await this.refresh();
+    this.toast(reloadError.length > 0 ? '订阅已更新，但重新加载失败: ' + reloadError : '已更新');
   }
 
   async deleteProfile(profile: Profile): Promise<void> {
@@ -223,10 +337,28 @@ export struct ConfigurationPage {
 
   async saveProfileMetadata(): Promise<void> {
     if (this.savingMetadata) return;
+    let allowInsecureHttp = false;
+    const editing = this.editingProfile();
+    if (editing !== undefined && editing.type === ProfileType.Remote) {
+      const urlInfo = inspectSubscriptionUrl(this.editingUrl);
+      if (!urlInfo.valid) {
+        if (!urlInfo.secure && urlInfo.host.length > 0) {
+          const riskConfirmed = await this.confirm('该订阅地址使用 http 明文传输，订阅凭据可能被窃听。仍要继续吗？');
+          if (!riskConfirmed) {
+            this.toast('已取消修改');
+            return;
+          }
+          allowInsecureHttp = true;
+        } else {
+          this.toast(urlInfo.reason);
+          return;
+        }
+      }
+    }
     this.savingMetadata = true;
     try {
       await this.getRepository().updateMetadata(
-        this.editingUid, this.editingName, this.editingUrl, this.editingDesc);
+        this.editingUid, this.editingName, this.editingUrl, this.editingDesc, allowInsecureHttp);
       await this.refresh();
       this.toast('配置详情已保存');
       this.pathStack.pop();

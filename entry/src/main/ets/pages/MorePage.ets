@@ -90,7 +90,7 @@ export struct MorePage {
             Column({ space: 8 }) {
               Text(group.title)
                 .fontSize(12)
-                .fontColor($r('app.color.text_tertiary'))
+                .fontColor($r('app.color.text_secondary'))
                 .width('100%')
                 .padding({ left: 4 })
               // 工具入口一行一个，自上而下排列。
@@ -110,7 +110,7 @@ export struct MorePage {
           }, (group: MoreGroup) => group.title)
           Text('桌面卡片与后台通知由系统保持连接时自动维护，不在此设开关。')
             .fontSize(11)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor($r('app.color.text_secondary'))
             .width('100%')
             .padding({ left: 4, top: 4 })
         }
@@ -157,9 +157,9 @@ export struct MorePage {
       SymbolGlyph(item.icon).fontSize(21).fontColor([$r('app.color.brand')])
       Column({ space: 2 }) {
         Text(item.title).fontSize(15).fontColor($r('app.color.text_primary'))
-        Text(item.desc).fontSize(11).fontColor($r('app.color.text_tertiary'))
+        Text(item.desc).fontSize(11).fontColor($r('app.color.text_secondary'))
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.text_tertiary')])
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.text_secondary')])
     }
     .padding(14)
     .width('100%')

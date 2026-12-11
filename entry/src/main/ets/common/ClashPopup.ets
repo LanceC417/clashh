@@ -1,3 +1,4 @@
+import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { display, promptAction, UIContext, uiMaterial, window } from '@kit.ArkUI';
 
@@ -6,7 +7,7 @@ function immersivePopupMaterial(): SystemUiMaterial | undefined {
     try {
       if (uiMaterial.isImmersiveMaterialSupported()) {
         return new uiMaterial.ImmersiveMaterial({
-          // 轻提示和模态共用折射更明显的超薄样式。
+          // 轻提示保留原生材质；模态另用实色底。
           // 这里是材质样式而非算力档位，实际材质等级由设备决定。
           style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           applyShadow: true,
@@ -65,23 +66,56 @@ export function showClashToast(context: UIContext, message: ResourceStr): void {
   })().catch(() => {});
 }
 
-export function clashDialogMaterial(): SystemUiMaterial | undefined {
-  return immersivePopupMaterial();
+export function clashDialogMaterial(tint: ResourceColor = $r('app.color.modal_glass_tint')): SystemUiMaterial | undefined {
+  if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
+    try {
+      if (uiMaterial.isImmersiveMaterialSupported()) {
+        return new uiMaterial.ImmersiveMaterial({
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
+          materialColor: tint,
+          applyShadow: true,
+          interactive: true,
+          lightEffect: {}
+        });
+      }
+    } catch (_) {}
+  }
+  return undefined;
 }
 
 /** Modal confirmations and selections preserve their native button results and centered reading flow. */
-export function showClashDialog(context: UIContext,
-  options: promptAction.ShowDialogOptions): Promise<promptAction.ShowDialogSuccessResponse> {
-  const prompt = context.getPromptAction();
-  options.alignment = DialogAlignment.Center;
-  const material = clashDialogMaterial();
-  if (material !== undefined) {
-    options.systemMaterial = material;
-    try {
-      return prompt.showDialog(options);
-    } catch (_) {
-      options.systemMaterial = undefined;
+export function clashDialogWidth(context: UIContext): Dimension {
+  try {
+    const host = context.getHostContext() as common.UIAbilityContext;
+    const widthPx = host.windowStage.getMainWindowSync().getWindowProperties().windowRect.width;
+    if (widthPx > 0) return Math.min(480, Math.round(context.px2vp(widthPx) * 0.88));
+  } catch (_) {}
+  return '88%';
+}
+
+export function showClashDialog(context: UIContext, options: promptAction.ShowDialogOptions, tint?: ResourceColor):
+  Promise<promptAction.ShowDialogSuccessResponse> {
+  return new Promise<promptAction.ShowDialogSuccessResponse>((resolve, reject) => {
+    const actions: AlertDialogButtonOptions[] = (options.buttons ?? []).map(
+      (button: promptAction.Button, index: number): AlertDialogButtonOptions => {
+        return {
+          value: button.text, fontColor: button.color, style: DialogButtonStyle.DEFAULT,
+          action: () => resolve({ index: index })
+        };
+      });
+    const dialog: AlertDialogParamWithOptions = {
+      title: options.title, message: options.message ?? '', buttons: actions,
+      autoCancel: false, alignment: DialogAlignment.Center, width: clashDialogWidth(context),
+      buttonDirection: actions.length > 2 ? DialogButtonDirection.VERTICAL : DialogButtonDirection.HORIZONTAL,
+      cancel: () => reject(new Error('dialog_cancelled'))
+    };
+    const material = clashDialogMaterial(tint);
+    if (material !== undefined) {
+      dialog.systemMaterial = material;
+    } else {
+      dialog.backgroundColor = $r('app.color.container_background');
+      dialog.backgroundBlurStyle = BlurStyle.NONE;
     }
-  }
-  return prompt.showDialog(options);
+    context.showAlertDialog(dialog);
+  });
 }

@@ -1,9 +1,14 @@
 {
   "color": [
+    { "name": "modal_backplate", "value": "#EB24262C" },
+    { "name": "modal_edge", "value": "#667F8A9A" },
+    { "name": "modal_glass_tint", "value": "#301A1A1A" },
+    { "name": "settings_modal_glass_tint", "value": "#661A1A1A" },
     { "name": "start_window_background", "value": "#FF000000" },
     { "name": "background", "value": "#FF000000" },
     { "name": "root_navigation_tint", "value": "#D9000000" },
     { "name": "edge_fade_clear", "value": "#01000000" },
+    { "name": "dialog_input_fill", "value": "#24FFFFFF" },
     { "name": "container_background", "value": "#1A1A1A" },
     { "name": "list_item_background_color", "value": "#1AFFFFFF" },
     { "name": "divider", "value": "#1AFFFFFF" },

@@ -5,16 +5,19 @@ import { showClashToast } from '../common/ClashPopup';
 // 输出，下方是实时连接列表与单条详情。
 // DNS / 端口 / 国内直连只在设置页（SettingsPage）维护，本页不再重复；
 // 流量总览归首页，本页只保留连接维度的聚合统计（不重复流量页）。
+//
+// 数据口径与错误处理：
+// - 连接列表/计数只来自内核 /connections（本地控制通道），不能拿系统 VPN 网卡状态
+//   推导成“连接数”；两者口径不同，页内通过诊断检查分别展示；
+// - 刷新失败/短错/内核未连接时必须保留上次列表与计数并标记 stale，绝不清空；
+// - 关闭单条/全部是用户显式操作，成功后才收缩本地列表；失败只提示错误，不动列表。
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { ClashClient, ClashClientState, ConnectionInfo, RpcMethod } from 'proxy_core';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { maskHost } from '../service/DiagSanitize';
-
-interface ConnectionsResponse {
-  connections: ConnectionInfo[];
-}
+import { ConnectionListStore } from '../viewmodel/ProxyViewModel';
 
 interface TunnelStateResponse {
   running: boolean;
@@ -34,6 +37,8 @@ interface DiagCheck {
 @Component
 export struct ConnectionsPage {
   private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
+  private client: ClashClient = ClashClient.getInstance();
+  private store: ConnectionListStore = new ConnectionListStore();
   @State items: ConnectionInfo[] = [];
   @State expandedId: string = '';
   @State lastError: string = '';
@@ -41,8 +46,13 @@ export struct ConnectionsPage {
   @State checks: DiagCheck[] = [];
   @State checking: boolean = false;
   @State checksAt: string = '';
-  private client: ClashClient = ClashClient.getInstance();
+  @State stale: boolean = false;
+  @State loaded: boolean = false;
+  @State kernelConnected: boolean = false;
+  @State lastSuccessAt: number = 0;
   private timer: number = -1;
+  /** 刷新失败后的退避截止时间：避免每秒都打 RPC，同时保持自动重试。 */
+  private nextRetryAt: number = 0;
 
   aboutToAppear(): void {
     this.refresh();
@@ -56,20 +66,41 @@ export struct ConnectionsPage {
     }
   }
 
+  private syncFromStore(): void {
+    this.items = this.store.state.connections;
+    this.stale = this.store.state.stale;
+    this.loaded = this.store.state.loaded;
+    this.lastSuccessAt = this.store.state.lastSuccessAt;
+  }
+
   async refresh(): Promise<void> {
-    if (this.client.getState() !== ClashClientState.Connected) {
-      this.items = [];
+    this.kernelConnected = this.client.getState() === ClashClientState.Connected;
+    if (!this.kernelConnected) {
+      // 内核未连接不是“零连接”：保留上次列表，标记 stale，重连后自动刷新。
+      this.store.failLoad('内核未连接');
+      this.syncFromStore();
+      return;
+    }
+    if (Date.now() < this.nextRetryAt) {
+      return;
+    }
+    if (!this.store.beginLoad()) {
       return;
     }
     try {
       const raw = await this.client.request(RpcMethod.QueryConnections);
-      const response = JSON.parse(raw) as ConnectionsResponse;
-      this.items = response.connections ?? [];
+      this.store.applySnapshot(raw, Date.now());
+      this.lastError = '';
+      this.errorAt = '';
+      this.nextRetryAt = 0;
     } catch (error) {
-      // 真实连接失败必须展示出来（带时间与重试），不能只留在 console。
+      // 真实连接失败必须展示出来（带时间与重试），但保留上次列表与计数。
       this.lastError = '连接列表刷新失败: ' + (error as Error).message;
       this.errorAt = this.clockTime();
+      this.store.failLoad(this.lastError);
+      this.nextRetryAt = Date.now() + 3000;
     }
+    this.syncFromStore();
   }
 
   async closeAll(): Promise<void> {
@@ -79,6 +110,14 @@ export struct ConnectionsPage {
     }
     try {
       await this.client.request(RpcMethod.ClearConnections);
+      // 用户显式关闭全部成功：先收缩本地列表与计数，再刷新对齐内核。
+      this.store.markCleared(Date.now());
+      this.expandedId = '';
+      this.lastError = '';
+      this.errorAt = '';
+      this.nextRetryAt = 0;
+      this.syncFromStore();
+      this.toast('已关闭全部连接');
       await this.refresh();
     } catch (error) {
       this.lastError = '关闭全部连接失败: ' + (error as Error).message;
@@ -94,11 +133,14 @@ export struct ConnectionsPage {
     }
     try {
       await this.client.request(RpcMethod.CloseConnection, [id]);
+      // 关闭成功才移除该条；后续刷新失败也保留“已关闭”的本地事实。
+      this.store.removeOne(id);
       if (this.expandedId === id) {
         this.expandedId = '';
       }
-      await this.refresh();
+      this.syncFromStore();
       this.toast('已关闭该连接');
+      await this.refresh();
     } catch (error) {
       this.lastError = '关闭连接失败: ' + (error as Error).message;
       this.errorAt = this.clockTime();
@@ -151,8 +193,11 @@ export struct ConnectionsPage {
     results.push({
       label: '活跃连接',
       ok: null,
-      detail: `${this.items.length} 条 · 上行 ${this.formatBytes(up)} / 下行 ${this.formatBytes(down)}`
+      detail: this.items.length + ' 条 · 上行 ' + this.formatBytes(up) + ' / 下行 ' + this.formatBytes(down)
     });
+    if (this.stale) {
+      results.push({ label: '连接列表', ok: null, detail: '上次结果（刷新失败，可能不是实时）' });
+    }
     this.checks = results;
     this.checksAt = this.clockTime();
     this.checking = false;
@@ -163,7 +208,7 @@ export struct ConnectionsPage {
   async copyReport(): Promise<void> {
     const lines: string[] = [];
     lines.push('ClashH 诊断（已脱敏，不含节点地址与订阅信息）');
-    lines.push(`时间：${this.clockTime()}`);
+    lines.push('时间：' + this.clockTime());
     lines.push('应用版本：v0.2.0');
     lines.push('内核版本：' + await this.coreVersion());
     const active = await isOwnVpnActive().catch((): boolean | null => null);
@@ -175,12 +220,16 @@ export struct ConnectionsPage {
       up += item.upload;
       down += item.download;
     });
-    lines.push(`活跃连接：${this.items.length} 条（上行 ${this.formatBytes(up)} / 下行 ${this.formatBytes(down)}）`);
+    lines.push('活跃连接：' + this.items.length + ' 条（上行 ' + this.formatBytes(up) +
+      ' / 下行 ' + this.formatBytes(down) + '）');
+    if (this.stale) {
+      lines.push('连接列表：上次结果（刷新失败，可能不是实时）' + this.lastSuccessText());
+    }
     this.checks.forEach((check: DiagCheck) => {
-      lines.push(`检查·${check.label}：${check.detail}`);
+      lines.push('检查·' + check.label + '：' + check.detail);
     });
-    lines.push(`最近错误：${this.lastError.length > 0 ? this.errorAt + ' ' + this.lastError : '无'}`);
-    const report = lines.join('\n');
+    lines.push('最近错误：' + (this.lastError.length > 0 ? this.errorAt + ' ' + this.lastError : '无'));
+    const report = lines.join(String.fromCharCode(10));
     try {
       const board = pasteboard.getSystemPasteboard();
       await board.setData(pasteboard.createPlainTextData(report));
@@ -205,8 +254,27 @@ export struct ConnectionsPage {
 
   private clockTime(): string {
     const date = new Date();
-    const pad = (v: number): string => v < 10 ? '0' + v : String(v);
-    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    const pad = (value: number): string => value < 10 ? '0' + value : String(value);
+    return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+  }
+
+  private lastSuccessText(): string {
+    if (this.lastSuccessAt <= 0) {
+      return '';
+    }
+    const date = new Date(this.lastSuccessAt);
+    const pad = (value: number): string => value < 10 ? '0' + value : String(value);
+    return '（最近成功 ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds()) + '）';
+  }
+
+  private emptyTitle(): string {
+    if (!this.kernelConnected) {
+      return '内核未连接，无法读取连接列表';
+    }
+    if (this.lastError.length > 0 && !this.loaded) {
+      return '连接列表读取失败，可点击“刷新”重试';
+    }
+    return '暂无活跃连接';
   }
 
   private toast(message: string | Resource): void {
@@ -234,9 +302,9 @@ export struct ConnectionsPage {
   }
 
   formatBytes(b: number): string {
-    if (b < 1024) return `${b} B`;
-    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-    return `${(b / 1024 / 1024).toFixed(1)} MB`;
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+    return (b / 1024 / 1024).toFixed(1) + ' MB';
   }
 
   checkColor(ok: boolean | null): ResourceColor {
@@ -258,19 +326,37 @@ export struct ConnectionsPage {
               this.ErrorCard()
             }
           }
+          if (this.stale && this.items.length > 0) {
+            ListItem() {
+              Row() {
+                Text('刷新失败，以下为上次结果' + this.lastSuccessText() + '，正在自动重试')
+                  .fontSize(11).fontColor($r('app.color.text_secondary')).layoutWeight(1)
+              }.width('100%')
+            }
+          }
           if (this.items.length === 0) {
             ListItem() {
-              Column() {
-                Text('暂无活跃连接').fontSize(14).fontColor($r('app.color.text_tertiary'))
+              Column({ space: 6 }) {
+                Text(this.emptyTitle()).fontSize(14).fontColor($r('app.color.text_tertiary'))
+                if (this.lastSuccessAt > 0 && !this.loaded) {
+                  Text(this.lastSuccessText()).fontSize(11).fontColor($r('app.color.text_tertiary'))
+                }
               }.width('100%').padding({ top: 24, bottom: 24 })
             }
           } else {
             ListItem() {
               Row() {
-                Text(`活跃连接 · ${this.items.length}`)
+                Text('活跃连接 · ' + this.items.length + (this.stale ? ' · 上次结果' : ''))
                   .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_secondary')).layoutWeight(1)
+                Button('刷新', { type: ButtonType.Normal })
+                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                  .onClick(() => {
+                    this.nextRetryAt = 0;
+                    this.refresh();
+                  })
                 Button('关闭全部', { type: ButtonType.Normal })
-                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40).onClick(() => { this.closeAll(); })
+                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                  .onClick(() => { this.closeAll(); })
               }.width('100%')
             }
             ForEach(this.items, (item: ConnectionInfo) => {
@@ -340,7 +426,7 @@ export struct ConnectionsPage {
         .height(30).fontSize(12).type(ButtonType.Capsule)
         .alignSelf(ItemAlign.Start)
         .onClick(() => {
-          this.lastError = '';
+          this.nextRetryAt = 0;
           this.refresh();
         })
     }

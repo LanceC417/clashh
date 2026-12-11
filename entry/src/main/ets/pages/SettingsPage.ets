@@ -1,4 +1,4 @@
-import { showClashToast, showClashDialog, clashDialogMaterial } from '../common/ClashPopup';
+import { showClashToast, showClashDialog, clashDialogMaterial, clashDialogWidth } from '../common/ClashPopup';
 // SettingsPage：设置页，使用原生 Navigation 栈式标题栏。
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
@@ -6,7 +6,7 @@ import { ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
-import { ComponentContent, promptAction } from '@kit.ArkUI';
+import { promptAction, window } from '@kit.ArkUI';
 import { ClashClient, ClashClientState, RpcMethod } from 'proxy_core';
 
 /** 设置分组模型：DNS / 端口 / 国内直连固定在“高级设置”分组内。 */
@@ -29,6 +29,7 @@ interface SettingsEditorArgs {
   placeholder: string;
   value: string;
   numeric: boolean;
+  width: Dimension;
   onChange: (value: string) => void;
   onCancel: () => void;
   onSave: () => void;
@@ -56,7 +57,8 @@ function SettingsEditorDialog(args: SettingsEditorArgs) {
         .enterKeyType(EnterKeyType.Done)
         .height(48).fontSize(args.numeric ? 18 : 15).padding(12).borderRadius(12)
         .fontColor($r('app.color.text_primary'))
-        .backgroundColor($r('app.color.background'))
+        .placeholderColor($r('app.color.text_secondary'))
+        .backgroundColor($r('app.color.dialog_input_fill'))
         .onChange((value: string) => args.onChange(value))
         .onSubmit(() => args.onSave())
 
@@ -72,13 +74,13 @@ function SettingsEditorDialog(args: SettingsEditorArgs) {
           .onClick(() => args.onSave())
       }.width('100%')
     }.width('100%').padding({ top: 22, bottom: 20, left: 20, right: 20 })
-  }.width('86%').constraintSize({ maxWidth: 420 })
+  }
+    .width(args.width)
+    .constraintSize({ maxWidth: 480 })
     .scrollBar(BarState.Auto)
-    .borderRadius(24)
-    // 系统材质绘制失败或采样过透时，正文仍不能和后面的设置列表叠字。
-    .backgroundColor($r('app.color.container_background'))
 }
 
+const SETTINGS_MODAL_TINT: Resource = $r('app.color.settings_modal_glass_tint');
 const STORE_NAME = 'clashh_settings';
 const KEY_LANGUAGE = 'language';
 const KEY_THEME = 'theme';
@@ -102,10 +104,10 @@ export struct SettingsPage {
   private store: preferences.Preferences | null = null;
   private savingEditor: boolean = false;
   private client: ClashClient = ClashClient.getInstance();
-  private dnsDialogController: promptAction.DialogController = new promptAction.DialogController();
-  private portDialogController: promptAction.DialogController = new promptAction.DialogController();
-  private dnsDialogContent: ComponentContent<SettingsEditorArgs> | undefined = undefined;
-  private portDialogContent: ComponentContent<SettingsEditorArgs> | undefined = undefined;
+  private activeEditor: 'dns' | 'port' | undefined = undefined;
+  private editorDialogId: number = -1;
+  private editorGeneration: number = 0;
+  private closeEditorWhenReady: boolean = false;
 
   async aboutToAppear(): Promise<void> {
     await this.loadSettings();
@@ -172,7 +174,7 @@ export struct SettingsPage {
           { text: '简体中文', color: $r('app.color.text_primary') },
           { text: 'English', color: $r('app.color.text_primary') },
         ]
-      });
+      }, SETTINGS_MODAL_TINT);
       const choices: string[] = ['auto', 'zh-CN', 'en-US'];
       this.language = choices[result.index] ?? 'auto';
       await this.saveKey(KEY_LANGUAGE, this.language);
@@ -192,7 +194,7 @@ export struct SettingsPage {
           { text: '浅色', color: $r('app.color.text_primary') },
           { text: '深色', color: $r('app.color.text_primary') },
         ]
-      });
+      }, SETTINGS_MODAL_TINT);
       const choices: string[] = ['auto', 'light', 'dark'];
       this.theme = choices[result.index] ?? 'auto';
       await this.saveKey(KEY_THEME, this.theme);
@@ -203,50 +205,95 @@ export struct SettingsPage {
     }
   }
 
-  openDnsEditor(): void {
-    if (this.dnsDialogContent !== undefined || this.portDialogContent !== undefined || this.savingEditor) return;
-    this.dnsInput = this.customDns;
-    const material = clashDialogMaterial();
-    const content = new ComponentContent<SettingsEditorArgs>(
-      this.getUIContext(),
-      wrapBuilder(SettingsEditorDialog),
-      {
-        title: 'DNS 设置',
-        description: 'DNS 服务器（多个用逗号分隔，留空使用默认）',
-        placeholder: '如 1.1.1.1, 8.8.8.8',
-        value: this.dnsInput,
-        numeric: false,
-        onChange: (value: string) => { this.dnsInput = value; },
-        onCancel: () => this.cancelDns(),
-        onSave: () => { this.saveDns(); }
+  private async editorWidth(): Promise<Dimension> {
+    const ui = this.getUIContext();
+    try {
+      const context = ui.getHostContext();
+      if (context) {
+        const host = await window.getLastWindow(context);
+        const widthPx = host.getWindowProperties().windowRect.width;
+        if (widthPx > 0) {
+          return Math.min(480, Math.round(ui.px2vp(widthPx) * 0.88));
+        }
       }
-    );
-    this.dnsDialogContent = content;
-    this.getUIContext().getPromptAction().openCustomDialogWithController(
-      content,
-      this.dnsDialogController,
-      {
+    } catch (_) {
+      // 当前窗口还没有可读的大小时，交给原生对话框按窗口比例计算。
+    }
+    return clashDialogWidth(ui);
+  }
+
+  @Builder
+  editorBody(args: SettingsEditorArgs) {
+    SettingsEditorDialog(args)
+  }
+
+  private async openEditor(kind: 'dns' | 'port'): Promise<void> {
+    if (this.activeEditor !== undefined || this.savingEditor) return;
+    const isDns: boolean = kind === 'dns';
+    const label: string = isDns ? 'DNS 设置' : '端口设置';
+    this.activeEditor = kind;
+    this.closeEditorWhenReady = false;
+    const generation: number = ++this.editorGeneration;
+    try {
+      const width: Dimension = await this.editorWidth();
+      const args: SettingsEditorArgs = {
+        title: label,
+        description: isDns ? 'DNS 服务器（多个用逗号分隔，留空使用默认）' :
+          '混合端口（HTTP/SOCKS5 代理端口，范围 1024-65535）',
+        placeholder: isDns ? '如 1.1.1.1, 8.8.8.8' : '7890',
+        value: isDns ? this.dnsInput : this.portInput,
+        numeric: !isDns,
+        width: typeof width === 'number' ? width : '100%',
+        onChange: (value: string) => {
+          if (isDns) this.dnsInput = value;
+          else this.portInput = value;
+        },
+        onCancel: () => this.closeEditor(),
+        onSave: () => {
+          if (isDns) this.saveDns();
+          else this.savePort();
+        }
+      };
+      // options.builder 原生宿主支持 systemMaterial；ComponentContent 重载不会绘制材质底和边缘。
+      const options: promptAction.CustomDialogOptions = {
+        builder: () => { this.editorBody(args); },
         alignment: DialogAlignment.Center,
+        width: width,
+        cornerRadius: 32,
         maskColor: '#66000000',
         isModal: true,
-        autoCancel: true,
+        autoCancel: false,
         showInSubWindow: false,
         keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
-        systemMaterial: material,
-        onDidDisappear: () => this.finishDnsDialog()
+        onDidDisappear: () => this.finishEditor(generation)
+      };
+      const material = clashDialogMaterial(SETTINGS_MODAL_TINT);
+      if (material !== undefined) {
+        options.systemMaterial = material;
+      } else {
+        options.backgroundColor = $r('app.color.container_background');
+        options.backgroundBlurStyle = BlurStyle.NONE;
       }
-    ).catch((error: Error) => {
-      if (this.dnsDialogContent === content) {
-        content.dispose();
-        this.dnsDialogContent = undefined;
+      const id: number = await this.getUIContext().getPromptAction().openCustomDialog(options);
+      if (generation === this.editorGeneration && this.activeEditor === kind) {
+        this.editorDialogId = id;
+        if (this.closeEditorWhenReady) this.closeEditor();
       }
-      console.error('[Settings] 打开 DNS 弹窗失败: ' + error.message);
-      this.toast('无法打开 DNS 设置');
-    });
+    } catch (error) {
+      this.finishEditor(generation);
+      console.error('[Settings] 打开' + label + '失败: ' + (error as Error).message);
+      this.toast('无法打开' + label);
+    }
+  }
+
+  openDnsEditor(): void {
+    if (this.activeEditor !== undefined || this.savingEditor) return;
+    this.dnsInput = this.customDns;
+    this.openEditor('dns');
   }
 
   async saveDns(): Promise<void> {
-    if (this.savingEditor || this.dnsDialogContent === undefined) return;
+    if (this.savingEditor || this.activeEditor !== 'dns') return;
     const value = this.dnsInput.trim();
     this.savingEditor = true;
     try {
@@ -255,7 +302,7 @@ export struct SettingsPage {
         return;
       }
       this.customDns = value;
-      this.closeDnsDialog();
+      this.closeEditor();
       await this.applyCoreSettings();
       this.toast(this.customDns === '' ? '已恢复默认 DNS' : 'DNS 已保存');
     } finally {
@@ -263,54 +310,14 @@ export struct SettingsPage {
     }
   }
 
-  cancelDns(): void {
-    this.closeDnsDialog();
-  }
-
   openPortEditor(): void {
-    if (this.dnsDialogContent !== undefined || this.portDialogContent !== undefined || this.savingEditor) return;
+    if (this.activeEditor !== undefined || this.savingEditor) return;
     this.portInput = this.mixedPort;
-    const material = clashDialogMaterial();
-    const content = new ComponentContent<SettingsEditorArgs>(
-      this.getUIContext(),
-      wrapBuilder(SettingsEditorDialog),
-      {
-        title: '端口设置',
-        description: '混合端口（HTTP/SOCKS5 代理端口，范围 1024-65535）',
-        placeholder: '7890',
-        value: this.portInput,
-        numeric: true,
-        onChange: (value: string) => { this.portInput = value; },
-        onCancel: () => this.cancelPort(),
-        onSave: () => { this.savePort(); }
-      }
-    );
-    this.portDialogContent = content;
-    this.getUIContext().getPromptAction().openCustomDialogWithController(
-      content,
-      this.portDialogController,
-      {
-        alignment: DialogAlignment.Center,
-        maskColor: '#66000000',
-        isModal: true,
-        autoCancel: true,
-        showInSubWindow: false,
-        keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
-        systemMaterial: material,
-        onDidDisappear: () => this.finishPortDialog()
-      }
-    ).catch((error: Error) => {
-      if (this.portDialogContent === content) {
-        content.dispose();
-        this.portDialogContent = undefined;
-      }
-      console.error('[Settings] 打开端口弹窗失败: ' + error.message);
-      this.toast('无法打开端口设置');
-    });
+    this.openEditor('port');
   }
 
   async savePort(): Promise<void> {
-    if (this.savingEditor || this.portDialogContent === undefined) return;
+    if (this.savingEditor || this.activeEditor !== 'port') return;
     const value = this.portInput.trim();
     const port = Number(value);
     if (!/^[0-9]{4,5}$/.test(value) || port < 1024 || port > 65535) {
@@ -324,7 +331,7 @@ export struct SettingsPage {
         return;
       }
       this.mixedPort = String(port);
-      this.closePortDialog();
+      this.closeEditor();
       await this.applyCoreSettings();
       this.toast('端口已保存：' + this.mixedPort);
     } finally {
@@ -332,40 +339,24 @@ export struct SettingsPage {
     }
   }
 
-  cancelPort(): void {
-    this.closePortDialog();
-  }
-
-  private closeDnsDialog(): void {
-    if (this.dnsDialogContent === undefined) return;
+  private closeEditor(): void {
+    if (this.activeEditor === undefined) return;
+    if (this.editorDialogId < 0) {
+      this.closeEditorWhenReady = true;
+      return;
+    }
     try {
-      this.dnsDialogController.close();
+      this.getUIContext().getPromptAction().closeCustomDialog(this.editorDialogId);
     } catch (error) {
-      console.warn('[Settings] 关闭 DNS 弹窗失败: ' + (error as Error).message);
+      console.warn('[Settings] 关闭编辑弹窗失败: ' + (error as Error).message);
     }
   }
 
-  private closePortDialog(): void {
-    if (this.portDialogContent === undefined) return;
-    try {
-      this.portDialogController.close();
-    } catch (error) {
-      console.warn('[Settings] 关闭端口弹窗失败: ' + (error as Error).message);
-    }
-  }
-
-  private finishDnsDialog(): void {
-    if (this.dnsDialogContent !== undefined) {
-      this.dnsDialogContent.dispose();
-      this.dnsDialogContent = undefined;
-    }
-  }
-
-  private finishPortDialog(): void {
-    if (this.portDialogContent !== undefined) {
-      this.portDialogContent.dispose();
-      this.portDialogContent = undefined;
-    }
+  private finishEditor(generation: number): void {
+    if (generation !== this.editorGeneration) return;
+    this.activeEditor = undefined;
+    this.editorDialogId = -1;
+    this.closeEditorWhenReady = false;
   }
 
   showAbout(): void {
@@ -374,7 +365,7 @@ export struct SettingsPage {
         title: '关于 ClashH',
         message: 'ClashH v0.2.0\n基于 mihomo 内核\n仅供学习研究',
         buttons: [{ text: '关闭', color: $r('app.color.brand') }]
-      }).catch((error: Error) => {
+      }, SETTINGS_MODAL_TINT).catch((error: Error) => {
         console.warn('[Settings] 显示关于对话框失败: ' + error.message);
       });
     } catch (error) {
@@ -479,7 +470,7 @@ export struct SettingsPage {
               Column({ space: 6 }) {
                 Text(group.title)
                   .fontSize(12)
-                  .fontColor($r('app.color.text_tertiary'))
+                  .fontColor($r('app.color.text_secondary'))
                   .width('100%')
                   .padding({ left: 4 })
                 Column({ space: 0 }) {
@@ -521,7 +512,7 @@ export struct SettingsPage {
       Text(item.title).fontSize(15).layoutWeight(1).fontColor($r('app.color.text_primary'))
       Text(item.value).fontSize(13).fontColor($r('app.color.text_secondary'))
         .constraintSize({ maxWidth: '48%' }).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.text_tertiary')])
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.text_secondary')])
     }.padding(14).width('100%').onClick(() => this.onItemClick(item))
   }
 

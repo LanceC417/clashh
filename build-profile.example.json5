@@ -5,9 +5,13 @@
 //   2. 用 DevEco Studio 打开项目，在 File -> Project Structure -> Signing Configs
 //      中配置自动签名或导入本地证书；DevEco 会把 signingConfigs 写回 build-profile.json5
 //   3. 不要提交 build-profile.json5 —— 签名证书、口令等材料只保留在本机
+//   4. 提交前运行只读检查：./scripts/check-no-secrets.sh
+//   5. 签名材料风险与轮换说明见 docs/security/signing-credential-rotation.md
 {
   "app": {
-    // 签名配置由本机 DevEco Studio 生成/维护，模板中留空。
+    // 签名配置由本机 DevEco Studio 生成/维护，模板中必须留空：
+    // 不要在此填写 storeFile、storePassword、keyPassword、profile 等真实值，
+    // 也不要把 DevEco 写回后的 build-profile.json5 提交到仓库。
     "signingConfigs": [],
     "products": [
       {

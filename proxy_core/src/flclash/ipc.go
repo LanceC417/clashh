@@ -1,14 +1,20 @@
-// ipc.go：Unix socket RPC 服务
-// 提供第二个通信通道：除 NAPI 直调外，也支持 socket 模式（调试/解耦）
+//go:build ohos && cgo
+
+// ipc.go：Unix socket RPC 服务（NDJSON 分帧）。
+// 与 ArkTS RpcFraming 口径一致：单帧 = UTF-8 JSON + LF，单帧上限 1 MiB，
+// 单连接未分帧缓冲上限 2 MiB，单连接并发处理帧上限 64；同一连接写入串行化。
 package main
 
 import (
+	"bufio"
 	"clashh/core/state"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
+	"sync"
 )
 
 // ClashRpcType：RPC 方法枚举（与 ArkTS 侧 RpcMethod 一致）
@@ -52,6 +58,9 @@ const (
 	GetMemory
 )
 
+// RPC 服务端并发处理帧上限
+const maxConcurrentFrames = 64
+
 // RpcRequest：RPC 请求
 type RpcRequest struct {
 	Key    int          `json:"key"`
@@ -65,6 +74,62 @@ type RpcResult struct {
 	Method ClashRpcType `json:"method"`
 	Result string       `json:"result"`
 	Error  string       `json:"error"`
+}
+
+// rpcRequestWire：用于区分“缺 key/method”和合法 zero 值。
+type rpcRequestWire struct {
+	Key    *int  `json:"key"`
+	Method *int  `json:"method"`
+	Params []any `json:"params"`
+}
+
+// parseRPCRequest：解析并校验单帧请求；非法返回 false。
+func parseRPCRequest(payload []byte) (RpcRequest, bool) {
+	var wire rpcRequestWire
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		return RpcRequest{}, false
+	}
+	if wire.Key == nil || wire.Method == nil {
+		return RpcRequest{}, false
+	}
+	if *wire.Method < int(QueryTrafficNow) || *wire.Method > int(GetMemory) {
+		return RpcRequest{}, false
+	}
+	return RpcRequest{Key: *wire.Key, Method: ClashRpcType(*wire.Method), Params: wire.Params}, true
+}
+
+// ipcWriter：同一连接串行写帧，避免并发响应交错。
+type ipcWriter struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (w *ipcWriter) send(result RpcResult) {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	frame, err := encodeRPCFrame(data)
+	if err != nil {
+		// 响应超限时改发错误帧，保证客户端能收到确定的错误。
+		fallback, marshalErr := json.Marshal(RpcResult{
+			Key:    result.Key,
+			Method: result.Method,
+			Error:  "RPC 响应过大",
+		})
+		if marshalErr != nil {
+			return
+		}
+		frame, err = encodeRPCFrame(fallback)
+		if err != nil {
+			return
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, writeErr := w.conn.Write(frame); writeErr != nil {
+		log.Printf("ipc_go 写入失败: %v", writeErr)
+	}
 }
 
 // fileExists：文件是否存在
@@ -101,27 +166,54 @@ func startIpcProxy(path string) {
 	}
 }
 
-// handleConnection：处理单个连接
+// handleConnection：按 NDJSON 帧处理单连接。半包累积、粘包逐帧分发；
+// 超限只记录错误码与字节数，不打印请求载荷（可能含订阅凭据）。
 func handleConnection(conn net.Conn) {
 	defer conn.Close()
+	writer := &ipcWriter{conn: conn}
+	sem := make(chan struct{}, maxConcurrentFrames)
+	reader := bufio.NewReaderSize(conn, 32*1024)
+	buf := make([]byte, 0, 32*1024)
+	chunk := make([]byte, 32*1024)
 
-	buffer := make([]byte, 10240)
-	n, err := conn.Read(buffer)
-	if err != nil {
-		log.Println("ipc_go 读取失败:", err)
-		return
+	for {
+		n, readErr := reader.Read(chunk)
+		if n > 0 {
+			if len(buf)+n > MaxRPCBufferBytes {
+				log.Printf("ipc_go 缓冲超限，关闭连接: buffer=%d", len(buf)+n)
+				return
+			}
+			buf = append(buf, chunk[:n]...)
+			frames, rest, frameErr := decodeRPCFrames(buf)
+			buf = rest
+			for _, payload := range frames {
+				request, ok := parseRPCRequest(payload)
+				if !ok {
+					writer.send(RpcResult{Key: 0, Method: ClashRpcType(1), Error: RPCInvalidRequestError})
+					continue
+				}
+				select {
+				case sem <- struct{}{}:
+					go func(req RpcRequest) {
+						defer func() { <-sem }()
+						handleRemoteRequest(req, writer.send)
+					}(request)
+				default:
+					writer.send(RpcResult{Key: request.Key, Method: request.Method, Error: RPCBusyError})
+				}
+			}
+			if frameErr != nil {
+				log.Printf("ipc_go 分帧错误，关闭连接: %v 已读=%d", frameErr, len(buf))
+				return
+			}
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				log.Printf("ipc_go 读取失败: %v", readErr)
+			}
+			return
+		}
 	}
-
-	request := RpcRequest{}
-	if err := json.Unmarshal(buffer[:n], &request); err != nil {
-		log.Println("ipc_go 解析失败:", err)
-		return
-	}
-
-	handleRemoteRequest(request, func(rr RpcResult) {
-		res, _ := json.Marshal(rr)
-		_, _ = conn.Write(append(res, []byte("EOF")...))
-	})
 }
 
 // handleRemoteRequest：分发 RPC 请求
@@ -159,7 +251,7 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 			})
 			return
 		}
-		ret.Result = `{"status":"invalid"}`
+		ret.Error = "参数错误"
 	case HealthCheck:
 		if len(request.Params) > 0 {
 			name, _ := request.Params[0].(string)
@@ -169,7 +261,7 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 			})
 			return
 		}
-		ret.Result = `{"delay":-1}`
+		ret.Result = delayResult(-1)
 	case QueryProviders:
 		ret.Result = handleGetExternalProviders()
 	case VpnOptions:
@@ -189,7 +281,7 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 			profileId, _ := request.Params[0].(string)
 			raw := getRawConfigWithId(profileId)
 			if raw != nil {
-				if err := applyConfig(decorationConfig(profileId, *raw)); err == nil {
+				if err := applyConfig(raw); err == nil {
 					state.CurrentState.CurrentProfileName = profileId
 					ret.Result = `{"status":"ok"}`
 				} else {
@@ -208,6 +300,18 @@ func handleRemoteRequest(request RpcRequest, fn func(RpcResult)) {
 		}
 		ret.Result = `{"status":"ok"}`
 	case SetSystemDns:
+		if len(request.Params) > 0 {
+			dnsList, _ := request.Params[0].(string)
+			if err := updateSystemDns(dnsList); err != nil {
+				ret.Error = err.Error()
+			} else {
+				ret.Result = `{"status":"ok"}`
+			}
+		}
+	case GetRequestList:
+		ret.Result = handleGetRequestList()
+	case ClearRequestList:
+		handleClearRequestList()
 		ret.Result = `{"status":"ok"}`
 	case GetMemory:
 		handleGetMemory(func(v string) {

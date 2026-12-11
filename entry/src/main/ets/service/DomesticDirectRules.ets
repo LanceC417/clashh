@@ -16,7 +16,9 @@ interface ParsedRule {
 const GENERATED_RULES: string[] = [
   'DOMAIN-SUFFIX,cn,DIRECT',
   'GEOSITE,cn,DIRECT',
-  'GEOIP,CN,DIRECT'
+  // Classify only a destination IP we already know. Never resolve an
+  // unknown domain on the local network just to try this injected rule.
+  'GEOIP,CN,DIRECT,no-resolve'
 ];
 
 /**

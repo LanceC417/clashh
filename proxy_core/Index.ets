@@ -1,6 +1,10 @@
 // proxy_core 模块对外导出
 export { ClashClient, ClashClientState } from './src/main/ets/core/ClashClient';
-export { RpcMethod, RpcRequest, RpcResult, RPC_EOF } from './src/main/ets/core/RpcProtocol';
+export { RpcMethod, RpcRequest, RpcResult } from './src/main/ets/core/RpcProtocol';
+export {
+  encodeFrame, RpcFrameDecoder, RpcFrameError, RpcFrameErrorCode, RpcFrameBatch,
+  RPC_FRAME_DELIMITER, RPC_MAX_FRAME_BYTES, RPC_MAX_BUFFER_BYTES
+} from './src/main/ets/core/RpcFraming';
 export { SocketProxyService } from './src/main/ets/core/SocketProxyService';
 export { ClashVpnService, DEFAULT_TUN_IP, DEFAULT_DNS, DEFAULT_MTU } from './src/main/ets/core/ClashVpnService';
 
