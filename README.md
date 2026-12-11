@@ -9,6 +9,8 @@ ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过�
 
 当前 main：**v0.2.0（构建 1000009）**。维护者已确认当前构建通过真机验收；这不是全机型兼容性结论。现有 `v0.2.0` 标签仍指向较早的 1000004，不会移动。
 
+**本次更新：内核改为从源码构建。** 真机验收使用仓库锁定的 mihomo 源码（`f295ba6`）和鸿蒙适配补丁自行编译的 `libflclash.so`，不再沿用旧测试包中的 ClashBox 预编译内核。开发者可按[构建指南](docs/build.md)自行编译。
+
 - [功能与操作指南](docs/guide/user-guide.md)
 - [更新说明](docs/release-notes/v0.2.0-build-1000009.md) · [验收范围](docs/guide/verification-status.md)
 - [从源码自行构建与签名](docs/build.md)
@@ -120,12 +122,12 @@ ClashH/
 
 ## 内核版本与历史测试包
 
-| 对比项 | 公开源码构建（本仓库） | 历史测试包（versionCode 1000009） |
+| 对比项 | 本次真机验收构建（1000009） | 旧测试包（也曾使用 1000009） |
 | --- | --- | --- |
 | 内核源码 | mihomo <code>f295ba6</code> + <code>kernel/patches</code> | ClashBox core 预编译产物（commit <code>a32f039</code>，Go module <code>core</code>） |
 | Go module | <code>clashh/core</code> | <code>core</code> |
 | 构建方式 | go-ohos + 本仓库 <code>proxy_core/src/flclash/build.sh</code> | 由上游预编译，本仓库不构建 |
-| 能否复现该二进制 | 不能；是独立构建，行为不保证完全一致 | — |
+| 能否从本仓库源码构建 | 可以按构建指南自行编译 | 不能复现旧测试包中的预编译二进制 |
 | 本仓库是否分发 | 分发源码；编译产物由使用者自行生成 | 不分发该预编译 .so |
 
 历史测试包的内核来源、BuildID、<code>go version -m</code> 字段与 HAP 打包引用证据见 [内核来源与可复现构建证据](docs/notes/kernel-provenance.md)。
