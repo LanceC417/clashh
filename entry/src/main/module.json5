@@ -17,6 +17,9 @@
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:foreground_box_cat_large",
         "startWindowBackground": "$color:start_window_background",
+        "metadata": [
+          { "name": "enable.remove.starting.window", "value": "true" }
+        ],
         "orientation": "auto_rotation_restricted",
         "supportWindowMode": ["floating", "split", "fullscreen"],
         // 卡片 call 事件要求目标 UIAbility 为单实例启动模式。

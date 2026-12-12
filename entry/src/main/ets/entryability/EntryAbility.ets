@@ -26,6 +26,8 @@ import { AppState } from 'proxy_core';
 const TAG = 'EntryAbility';
 const CARD_TOGGLE_METHOD = 'toggleVpnFromCard';
 const CARD_DELAY_METHOD = 'testCardDelays';
+/** 首页在系统启动页下方先加载，留出约 1 秒完整 Logo 的截图时间。 */
+const START_WINDOW_HOLD_MS = 1000;
 
 /** call 事件回调必须同步返回一个实现 rpc.Parcelable 的对象。 */
 class CardCallResult implements rpc.Parcelable {
@@ -42,6 +44,8 @@ class CardCallResult implements rpc.Parcelable {
 
 export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window;
+  private windowStage?: window.WindowStage;
+  private startWindowTimer: number = -1;
   private vpnNetConnection?: connection.NetConnection;
   private vpnObserver?: vpnExtension.VpnObserver;
   private vpnAuthCallback?: (granted: boolean) => void;
@@ -77,6 +81,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(0x0000, TAG, 'onDestroy');
+    this.clearStartWindowTimer();
     this.vpnNetConnection?.unregister((error: BusinessError) => {
       if (error) {
         hilog.warn(0x0000, TAG, '注销 VPN 网络监听失败: %{public}s', error.message);
@@ -104,6 +109,8 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(0x0000, TAG, 'onWindowStageCreate');
+    this.clearStartWindowTimer();
+    this.windowStage = windowStage;
     try {
       this.mainWindow = windowStage.getMainWindowSync();
       this.updateSystemBarAppearance(this.context.config.colorMode);
@@ -111,18 +118,46 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(0x0000, TAG, '获取主窗口失败: %{public}s', JSON.stringify(error));
     }
     windowStage.loadContent('pages/Index', (err) => {
+      if (this.windowStage !== windowStage) return;
       if (err.code) {
         hilog.error(0x0000, TAG, '加载首页失败: %{public}s', JSON.stringify(err));
+        this.removeStartWindow(windowStage);
         return;
       }
       // UIContext 就绪后使用实例级 MediaQuery（全局接口自 API 18 起已弃用）。
       breakpointSystem.start(windowStage.getMainWindowSync().getUIContext());
       hilog.info(0x0000, TAG, '首页加载成功');
+      // 原生启动页继续覆盖首页；异步定时不阻塞 ArkUI 和首页的数据准备。
+      // 仅随新 WindowStage 执行，热启动、普通回前台和无窗口卡片 call 不重播。
+      this.startWindowTimer = setTimeout(() => {
+        this.startWindowTimer = -1;
+        if (this.windowStage === windowStage) this.removeStartWindow(windowStage);
+      }, START_WINDOW_HOLD_MS);
     });
+  }
+
+  private clearStartWindowTimer(): void {
+    if (this.startWindowTimer !== -1) {
+      clearTimeout(this.startWindowTimer);
+      this.startWindowTimer = -1;
+    }
+  }
+
+  private removeStartWindow(windowStage: window.WindowStage): void {
+    // API 14 起可用，低于本项目 API 23 下限；异常时由系统的启动页超时保护收尾。
+    try {
+      windowStage.removeStartingWindow().catch((error: BusinessError) => {
+        hilog.warn(0x0000, TAG, '关闭系统启动页失败: %{public}s', String(error.code));
+      });
+    } catch (error) {
+      hilog.warn(0x0000, TAG, '关闭系统启动页异常: %{public}s', String((error as BusinessError).code));
+    }
   }
 
   onWindowStageDestroy(): void {
     hilog.info(0x0000, TAG, 'onWindowStageDestroy');
+    this.clearStartWindowTimer();
+    this.windowStage = undefined;
     breakpointSystem.stop();
     this.mainWindow = undefined;
   }

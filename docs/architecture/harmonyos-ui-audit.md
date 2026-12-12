@@ -91,3 +91,16 @@
 知识回收（已归档可复用结论；以下保留项目内验证记录）：
 
 `2026-12-12｜V1 长列表真实懒加载与差量通知｜API 23–26；本轮仅模拟器 API 26｜Scroll/Column 内全量 ForEach 在展开大分组时创建所有节点，测速名单 includes 和整表替换放大更新成本｜让单个原生 List/LazyForEach 覆盖整个滚动视口，按实际显示差异通知行；V1 不直接套用要求 V2 的 Repeat.virtualScroll｜官方容器约束、本机 SDK、5000 节点差量回归；真机帧率未测｜本节及 tools/clash-home-list.test.mjs`
+
+
+## 2026-12-12 原生启动页截图停留
+
+沿既有启动入口和卡片入口增量复核，只在 EntryAbility 的新 WindowStage 加载首页完成后保留原生启动页约 1000ms。module.json5 在该 Ability 的 metadata 中启用 `enable.remove.starting.window`，定时调用 `WindowStage.removeStartingWindow()`；原 Logo 与浅深色启动背景资源不变，首页照常在下方加载。普通 onNewWant / 回前台不重播；无窗口卡片 call 不等待定时器。窗口销毁清理定时器并使旧回调失效；加载失败立即尝试移除，API 异常保留系统超时保护。
+
+- API：removeStartingWindow 从 API 14 提供，低于项目最低兼容 API 23，无新增权限；SDK 26.0.1.130 构建退出码 0，现有签名不变。
+- 验收分账：本轮按用户要求不启动模拟器或做本地界面测试；生成签名 HAP 并通过 USB 覆盖安装，真实停留时长及截图由真机验收，不以构建通过代替。
+- 官方依据：[WindowStage.removeStartingWindow](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-window-windowstage/)。官方说明 metadata 必须配合启用；若应用 5 秒内不移除，系统自动移除启动页。已同时核对本机 @ohos.window.d.ts。
+
+知识回收（已归档可复用结论；以下保留项目内验证记录）：
+
+`2026-12-12｜原生启动页消失时机｜Stage 模型 API 14+；项目最低 API 23｜默认首帧渲染后启动页立即消失，难以截图｜在 Ability metadata 启用 enable.remove.starting.window，并在首页正常加载后异步调用 WindowStage.removeStartingWindow；销毁清理定时器，系统有 5 秒保护；普通回前台不重播｜官方参考、本机 SDK、HAP 构建；实际时长待真机｜本节与 EntryAbility.ets`

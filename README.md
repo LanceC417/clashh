@@ -44,6 +44,13 @@ ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过�
   <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：编辑配置并通过右上角勾选保存">
 </p>
 
+<details>
+<summary>冷启动画面</summary>
+
+<img src="docs/screenshots/06-startup.png" width="45%" alt="ClashH 冷启动：蓝猫标志">
+</details>
+
+
 ## 从源码运行
 
 需要 DevEco Studio（API 26 / 26.0.0 SDK 与 NDK）、go-ohos 工具链和一台 ARM64 HarmonyOS 设备。真机测试 VPN 需要自行配置调试签名并完成系统授权；仓库不含任何签名材料。
