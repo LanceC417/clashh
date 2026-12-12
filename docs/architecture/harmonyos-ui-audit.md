@@ -9,7 +9,8 @@
 | 首页、配置、工具 | 一级内容和原生 HDS 胶囊分层：透明宿主铺满视口，避免固定小宿主裁切材质阴影；支持光感时明确选原生最高档，其他设备走系统自适应。系统状态栏与手势区保持透明，正文滚动到系统栏背后；不加固定遮罩或硬截线。首尾留距放入滚动内容，第一项与最后一项静止时避开系统栏、挖孔和胶囊。静止、滚动中和到底都要看。 |
 | 配置导入 | 页首仅保留从文件导入和扫一扫两枚有无障碍名称的 ArkUI Navigation 原生菜单项；API 26 支持时由原生标题栏材质绘制，而不是给普通透明图标按钮模拟材质。链接输入常驻，旁边只保留一个导入按钮。 |
 | 首页代理分组 | 所有分组（包括 GLOBAL）初次加载默认收起；后台刷新不改变手动展开项。 |
-| 配置详情 | 原生 `NavDestination` 返回和标题，无一级胶囊或残留占位。核对系统返回、箭头返回、保存和取消删除。 |
+| 配置详情 | 原生 `NavDestination` 返回和标题，右上角采用原生菜单勾选项保存，支持时沿用标题栏沉浸光感，保存中禁用。正文移除大色块保存、重复删除按钮；删除保留在配置列表及其原生二次确认中，无一级胶囊或残留占位。 |
+| 首页大节点列表 | 仪表、模式、分组和节点共用一个原生 `List` / `LazyForEach`，不在 `Scroll > Column` 内全量创建节点。折叠不生成成员行；测速更新只通知发生变化的行，避免整张延迟表复制和逐行扫描测速名单。 |
 | 六个工具入口 | 连接详情、请求记录、日志、资源、设置、关于，统一原生标题栏及二级路线。诊断页右上角不显示空按钮，资源页标题不加时间，实际操作放在正文。 |
 | 预留页面 | 独立代理页和流量页本版不出现在一级导航；如再次开放，仍采用同一原生返回和提示标准。 |
 | 轻提示 | 全工程统一 `ClashPopup`。基于当前窗口可用区域给 `UIContext PromptAction` 定位上方 1/3；API 26 支持时用超薄原生材质，不支持时不改变位置。覆盖主页、主页代理、配置、设置、连接、请求、旧代理页。 |
@@ -71,3 +72,22 @@
 - 物理设备的 VPN 持续连接、按配置累计流量、API 26 观察者回调与材质光感需另验，不能由合成屏幕记录替代。
 
 [华为沉浸光感适配说明](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/arkts-immersive-light-sense-enable/) · [PromptAction](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/arkts-apis-uicontext-promptaction/) · [HDS 底部浮栏](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ui-design-hds-tabs-bar-floating/)
+
+
+## 2026-12-12 增量复核：配置详情与大节点列表
+
+基于现有页面覆盖表反查全工程 Navigation / NavDestination、配置操作和首页更新入口，本轮仅调整配置详情动作位置及首页列表渲染，不扩展到其他工具页、VPN 或签名改造。
+
+| 页面或场景 | 代码与原生选型 | 版本和降级 | 验收证据 |
+| --- | --- | --- | --- |
+| 本地/远程配置详情、保存中 | ConfigurationPage.ProfileDestination：NavDestination.menus + NavigationMenuItem.symbolIcon / isEnabled；取消详情页重复删除 | 菜单图标与禁用 API 12，最低 API 23 可用；材质使用原有 API 26/设备能力守卫，不支持仍显示原生菜单 | 源码构建通过；保存、删除取消和返回交互待真机 |
+| 首页大订阅展开/收起与切换 | HomeProxyListDataSource：整个滚动视口使用单个 List/LazyForEach，缓存 3 行，保留原有安全区和胶囊尾距 | V1 懒加载，最低 API 23 可用；不引入要求 V2 的 Repeat.virtualScroll | 5000 个唯一合成节点、两个分组共 10000 行的模型回归通过；模拟器仅检查过 2000 节点展开，不能等同于真机帧率 |
+| 测速进行中、结果和节点选择变化 | 每个共享节点的延迟每轮只解析一次；按行差异通知，保留其他键与滚动位置 | 不新增动画或渲染专有 API | 未变化快照通知 0 行；单个结果通知两个分组中的对应 2 行；选择只更新组头和前后 2 个节点；24 项脚本测试通过 |
+| 构建 | SDK 26.0.1.130，target 26.0.0，compatible 6.1.0(23)，com.clashh.app 0.2.0(1000009) | 用户工程的版本、签名、权限与数据未变更 | assembleHap 退出码 0；存在既有 API 26/废弃 API/其他页面私有回调初始化告警；新增数据源和菜单未产生 API 兼容告警 |
+| 模拟器与真机分账 | 使用独立包名 com.clashh.uiaudit 和合成配置，不使用用户订阅或 VPN 流量 | QA 模拟器 HarmonyOS 7.0.0.107 / API 26 | 用户要求停止本地测试后已关闭本轮启动的 ClashHQA；深浅色、大字体、保存与取消、长列表到底的交互及真机材质/掉帧率仍待真机验收，不宣称全局通过 |
+
+官方与本机 SDK 对照：[LazyForEach 支持的容器](https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-rendering-control-lazyforeach/)、[原生标题栏沉浸光感范围](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/arkts-immersive-light-sense-component-adaptation/)；本机 navigation.d.ts、nav_destination.d.ts、list_item_group.d.ts。回归位置：tools/clash-home-list.test.mjs。
+
+知识回收（已归档可复用结论；以下保留项目内验证记录）：
+
+`2026-12-12｜V1 长列表真实懒加载与差量通知｜API 23–26；本轮仅模拟器 API 26｜Scroll/Column 内全量 ForEach 在展开大分组时创建所有节点，测速名单 includes 和整表替换放大更新成本｜让单个原生 List/LazyForEach 覆盖整个滚动视口，按实际显示差异通知行；V1 不直接套用要求 V2 的 Repeat.virtualScroll｜官方容器约束、本机 SDK、5000 节点差量回归；真机帧率未测｜本节及 tools/clash-home-list.test.mjs`

@@ -6,11 +6,9 @@ import { showClashToast } from '../common/ClashPopup';
 // 不使用 blur/不透明垫底冒充玻璃，仅用 container_background 卡片；无自建 timer 轮询。
 
 import { ProxyViewModel } from '../viewmodel/ProxyViewModel';
-import { ProxyGroup, Proxy } from 'proxy_core';
+import { HomeProxyListDataSource, HomeProxyListRow } from '../viewmodel/HomeProxyListDataSource';
 import { common } from '@kit.AbilityKit';
 
-// 内核 history 样本超过该时长即视为陈旧（ms）。
-const STALE_AFTER_MS = 5 * 60 * 1000;
 // 延迟着色阈值（ms），与原代理页保持一致。
 const DELAY_GOOD_MS = 280;
 const DELAY_FAIR_MS = 660;
@@ -21,8 +19,14 @@ export struct HomeProxySection {
   /** 当前订阅名（由首页 HomeViewModel 提供，本组件不再另读仓库）。 */
   @Prop currentProfile: string = '';
   /** 无配置 CTA / 订阅行点击：跳配置页，由 Index 传入并切换 Tab。 */
-  private onGoConfig: () => void = () => {};
+  onGoConfig: () => void = () => {};
 
+  @BuilderParam overview: () => void = this.EmptyOverview;
+  @Prop contentWidth: Length = '100%';
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  onViewportChange: (area: Area) => void = () => {};
+  private readonly rows: HomeProxyListDataSource = new HomeProxyListDataSource();
   private vm: ProxyViewModel = new ProxyViewModel();
   /** 内层按钮点击时刻（ClickEvent 无 stopPropagation，用时间窗抑制行冒泡）。 */
   private lastInnerClick: number = 0;
@@ -50,14 +54,8 @@ export struct HomeProxySection {
   @State waitingForCore: boolean = false;
   @State error: string = '';
   @State hasProfile: boolean = false;
-  @State groups: ProxyGroup[] = [];
-  @State proxies: Record<string, Proxy> = {};
-  /** 本次会话最近一次测速结果，测速结束时立即生效，不等内核 history。 */
-  @State delays: Record<string, number> = {};
+  @State groupCount: number = 0;
   @State mode: string = 'rule';
-  @State testingNames: string[] = [];
-  @State testingGroup: string = '';
-  @State expandedNames: string[] = [];
 
   aboutToAppear(): void {
     this.vm.onChange = () => {
@@ -97,24 +95,16 @@ export struct HomeProxySection {
     this.error = this.vm.error;
     this.waitingForCore = this.vm.waitingForCore;
     this.hasProfile = this.vm.hasProfile;
-    this.groups = Array.from(this.vm.groups);
-    this.proxies = this.vm.proxies;
-    // 必须拷贝成新对象：@State 只有引用变化才会触发重建。
-    this.delays = this.copyDelays(this.vm.delays);
+    this.groupCount = this.vm.groups.length;
     this.mode = this.vm.mode;
-    this.testingNames = Array.from(this.vm.testing);
-    this.testingGroup = this.vm.testingGroup;
-    this.expandedNames = Array.from(this.vm.expanded);
-    // 首次加载保持 VM 的空集合；后续刷新只同步用户自己的展开选择。
+    const now = Date.now();
+    this.rows.update(this.vm.groups, this.vm.proxies, this.vm.expanded, this.vm.testingGroup,
+      (name: string) => this.vm.delayDisplay(name, now));
   }
 
-  private copyDelays(source: Record<string, number>): Record<string, number> {
-    const copy: Record<string, number> = {};
-    const keys = Object.keys(source);
-    for (let i = 0; i < keys.length; i++) {
-      copy[keys[i]] = source[keys[i]];
-    }
-    return copy;
+  private testGroup(name: string): void {
+    const group = this.vm.groups.find((item) => item.name === name);
+    if (group !== undefined) void this.vm.testGroup(group);
   }
 
   private async selectProxy(groupName: string, proxyName: string): Promise<void> {
@@ -134,57 +124,10 @@ export struct HomeProxySection {
     }
   }
 
-  /**
-   * 延迟四态：testing（测速中）/ fresh（新鲜）/ stale（陈旧）/ unknown（不可用，从未测过）
-   * / timeout（超时，含内核失败样本 delay=0 与本地 -1）。
-   * 本地本次会话测速结果一律视为新鲜；只有内核 history 才可能陈旧。
-   */
-  delayState(name: string): string {
-    if (this.testingNames.includes(name)) {
-      return 'testing';
-    }
-    const local = this.delays[name];
-    if (typeof local === 'number') {
-      return local <= 0 ? 'timeout' : 'fresh';
-    }
-    const p = this.proxies[name];
-    if (!p || !p.history || p.history.length === 0) {
-      return 'unknown';
-    }
-    const last = p.history[p.history.length - 1];
-    if (last.delay <= 0) {
-      return 'timeout';
-    }
-    return (Date.now() - last.time > STALE_AFTER_MS) ? 'stale' : 'fresh';
-  }
-
-  /** 延迟显示文本：优先用最近一次测速结果，其次回落到内核 history。 */
-  delayText(name: string): string {
-    const state = this.delayState(name);
-    if (state === 'unknown') {
-      return '--';
-    }
-    if (state === 'timeout') {
-      return this.getStr('app.string.home_delay_timeout');
-    }
-    const value = this.delayValue(name) as number;
-    if (state === 'stale') {
-      return value + 'ms' + this.getStr('app.string.home_delay_stale');
-    }
-    return value + 'ms';
-  }
-
-  /** 取节点延迟毫秒数：本地测速结果优先，内核 history 作为冷启动时的来源。 */
-  private delayValue(name: string): number | undefined {
-    const local = this.delays[name];
-    if (typeof local === 'number' && local > 0) {
-      return local;
-    }
-    const p = this.proxies[name];
-    if (!p || !p.history || p.history.length === 0) {
-      return undefined;
-    }
-    return p.history[p.history.length - 1].delay;
+  private delayText(row: HomeProxyListRow): string {
+    if (row.delayState === 'unknown') return '--';
+    if (row.delayState === 'timeout') return this.getStr('app.string.home_delay_timeout');
+    return row.delay + 'ms' + (row.delayState === 'stale' ? this.getStr('app.string.home_delay_stale') : '');
   }
 
   /** 节点图标（按类型，与原代理页一致）。 */
@@ -239,100 +182,124 @@ export struct HomeProxySection {
     }
   }
 
+  @Builder
+  private EmptyOverview() { Column() {} }
+
   build() {
-    Column({ space: 10 }) {
-      this.ModeRow()
-
-      Column() {
-        Text(this.modeHint())
-          .fontSize(11)
-          .fontColor($r('app.color.text_secondary'))
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 14 })
-
-        // 当前订阅行，点击跳配置页管理。
-        Row({ space: 8 }) {
-          Text($r('app.string.home_profile'))
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-          Text(this.currentProfile || $r('app.string.home_no_profile'))
-            .fontSize(13)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontColor($r('app.color.text_secondary'))
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(14)
-            .fontColor([$r('app.color.text_secondary')])
+    List() {
+      LazyForEach(this.rows, (row: HomeProxyListRow) => {
+        ListItem() {
+          if (row.kind === 'overview') {
+            this.overview()
+          } else if (row.kind === 'mode') {
+            this.ModeRow()
+          } else if (row.kind === 'intro') {
+            this.ProxyIntro()
+          } else if (row.kind === 'group') {
+            this.GroupHeader(row)
+          } else {
+            this.NodeRow(row)
+          }
         }
-        .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 })
-        .onClick(() => this.onGoConfig())
-
-        Divider().color($r('app.color.divider')).strokeWidth(1)
-        if (this.loading) {
-          Row({ space: 10 }) {
-            LoadingProgress().width(20).height(20)
-            Text($r('app.string.home_proxy_loading'))
-              .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .padding(16)
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-        } else if (this.groups.length === 0 && (this.waitingForCore || this.error.length > 0)) {
-          Column({ space: 10 }) {
-            Text(this.waitingForCore ? $r('app.string.home_proxy_waiting') : $r('app.string.home_proxy_load_failed'))
-              .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
-              .textAlign(TextAlign.Center)
-            Button($r('app.string.home_proxy_retry'))
-              .height(32)
-              .fontSize(12)
-              .type(ButtonType.Capsule)
-              .onClick(() => this.retry())
-          }
-          .padding(16)
-          .width('100%')
-          .alignItems(HorizontalAlign.Center)
-        } else if (!this.hasProfile) {
-          Column({ space: 10 }) {
-            Text($r('app.string.home_no_profile'))
-              .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
-            Button($r('app.string.home_go_config'))
-              .height(34)
-              .fontSize(13)
-              .type(ButtonType.Capsule)
-              .onClick(() => this.onGoConfig())
-          }
-          .padding(16)
-          .width('100%')
-          .alignItems(HorizontalAlign.Center)
-        } else if (this.groups.length === 0) {
-          Column({ space: 10 }) {
-            Text($r('app.string.home_proxy_empty'))
-              .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .padding(16)
-          .width('100%')
-          .alignItems(HorizontalAlign.Center)
-        } else {
-          ForEach(this.groups, (group: ProxyGroup, index: number) => {
-            if (index > 0) {
-              Divider().color($r('app.color.divider')).strokeWidth(1)
-            }
-            this.GroupRows(group)
-          }, (g: ProxyGroup) => `${g.name}:${g.now ?? ''}:${g.all.join('\u0001')}`)
-        }
-      }
-      .width('100%')
-      .backgroundColor($r('app.color.container_background'))
-      .borderRadius(16)
-      .clip(true)
+        .width('100%')
+        .padding({ top: row.kind === 'overview' ? this.topInset : 0,
+          bottom: row.kind === 'overview' ? 12 : (row.kind === 'mode' ? 10 : 0) })
+        .backgroundColor(row.kind === 'overview' || row.kind === 'mode' ? Color.Transparent :
+          $r('app.color.container_background'))
+        .borderRadius({ topLeft: row.kind === 'intro' ? 16 : 0, topRight: row.kind === 'intro' ? 16 : 0,
+          bottomLeft: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0,
+          bottomRight: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0 })
+        .clip(true)
+      }, (row: HomeProxyListRow) => row.id + ':' + row.revision)
     }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    .width(this.contentWidth).constraintSize({ maxWidth: 840 }).height(LayoutPolicy.matchParent)
+    .padding({ left: 16, right: 16 })
+    .contentEndOffset(this.bottomInset)
+    .cachedCount(3)
+    .scrollBar(BarState.Off)
+    .clipContent(ContentClipMode.BOUNDARY)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onAreaChange((_: Area, area: Area) => this.onViewportChange(area))
+  }
+
+  @Builder
+  private ProxyIntro() {
+    Column() {
+      Text(this.modeHint())
+        .fontSize(11)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 14 })
+
+      // 当前订阅行，点击跳配置页管理。
+      Row({ space: 8 }) {
+        Text($r('app.string.home_profile'))
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+        Text(this.currentProfile || $r('app.string.home_no_profile'))
+          .fontSize(13)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.text_secondary'))
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(14)
+          .fontColor([$r('app.color.text_secondary')])
+      }
+      .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 })
+      .onClick(() => this.onGoConfig())
+
+      Divider().color($r('app.color.divider')).strokeWidth(1)
+      if (this.loading) {
+        Row({ space: 10 }) {
+          LoadingProgress().width(20).height(20)
+          Text($r('app.string.home_proxy_loading'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .padding(16)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.groupCount === 0 && (this.waitingForCore || this.error.length > 0)) {
+        Column({ space: 10 }) {
+          Text(this.waitingForCore ? $r('app.string.home_proxy_waiting') : $r('app.string.home_proxy_load_failed'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .textAlign(TextAlign.Center)
+          Button($r('app.string.home_proxy_retry'))
+            .height(32)
+            .fontSize(12)
+            .type(ButtonType.Capsule)
+            .onClick(() => this.retry())
+        }
+        .padding(16)
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      } else if (!this.hasProfile) {
+        Column({ space: 10 }) {
+          Text($r('app.string.home_no_profile'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+          Button($r('app.string.home_go_config'))
+            .height(34)
+            .fontSize(13)
+            .type(ButtonType.Capsule)
+            .onClick(() => this.onGoConfig())
+        }
+        .padding(16)
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.groupCount === 0) {
+        Column({ space: 10 }) {
+          Text($r('app.string.home_proxy_empty'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .padding(16)
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      }
+    }
   }
 
   @Builder
@@ -355,15 +322,17 @@ export struct HomeProxySection {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** 代理组卡片（与原代理页同构：组头展开/收起 + 单测组 + 成员行）。 */
   @Builder
-  GroupRows(group: ProxyGroup) {
-    Column({ space: 0 }) {
+  private GroupHeader(row: HomeProxyListRow) {
+    Column() {
+      if (!row.first) {
+        Divider().color($r('app.color.divider')).strokeWidth(1)
+      }
       // 组头（点击展开/收起）
       Row() {
-        Text(group.icon ?? '📁')
+        Text(row.icon)
           .fontSize(16)
-        Text(group.name)
+        Text(row.group)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .margin({ left: 8 })
@@ -371,14 +340,14 @@ export struct HomeProxySection {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         // 当前选中：规则模式下为该组的选中，非全局出口。
-        Text(group.now ?? '--')
+        Text(row.current)
           .fontSize(11)
           .fontColor($r('app.color.text_secondary'))
           .margin({ right: 8 })
           .constraintSize({ maxWidth: '28%' })
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         // 测速按钮：批量测速进行中时显示转圈（内层点击不触发组展开）。
-        if (this.testingGroup === group.name) {
+        if (row.testing) {
           Row({ space: 5 }) {
             LoadingProgress().width(14).height(14)
               .color($r('app.color.text_primary'))
@@ -402,54 +371,46 @@ export struct HomeProxySection {
             .fontColor($r('app.color.text_primary'))
             .onClick(() => {
               this.markInnerClick();
-              this.vm.testGroup(group);
+              this.testGroup(row.group);
             })
         }
         // 展开箭头
-        Text(this.expandedNames.includes(group.name) ? '▾' : '▸')
+        Text(row.expanded ? '▾' : '▸')
           .fontSize(14)
           .fontColor($r('app.color.text_secondary'))
           .margin({ left: 6 })
       }
       .width('100%')
       .padding(12)
-      .onClick(() => this.rowToggle(group.name))
+      .onClick(() => this.rowToggle(row.group))
 
-      // 成员列表
-      if (this.expandedNames.includes(group.name)) {
-        ForEach(group.all, (name: string) => {
-          this.NodeRow(group, name)
-        }, (n: string) => n)
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    }.width('100%')
   }
 
   /** 节点行：点行切换节点；点延迟只测该单个节点（不触发切换）。 */
   @Builder
-  NodeRow(group: ProxyGroup, name: string) {
+  NodeRow(row: HomeProxyListRow) {
     Row({ space: 8 }) {
-      Text(this.nodeIcon((this.proxies[name] as Proxy)?.type ?? ''))
+      Text(this.nodeIcon(row.icon))
         .fontSize(14)
-      Text(name)
+      Text(row.name)
         .fontSize(13)
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor((group.now === name) ? $r('app.color.brand') : $r('app.color.text_primary'))
-      if (this.delayState(name) === 'testing') {
+        .fontColor((row.selected) ? $r('app.color.brand') : $r('app.color.text_primary'))
+      if (row.testing) {
         LoadingProgress().width(14).height(14)
       } else {
-        Text(this.delayText(name))
+        Text(this.delayText(row))
           .fontSize(11)
-          .fontColor(this.delayColor(name))
+          .fontColor(this.delayColor(row))
           .onClick(() => {
             this.markInnerClick();
-            this.vm.testDelay(name);
+            this.vm.testDelay(row.name);
           })
       }
-      if (group.now === name) {
+      if (row.selected) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(15)
           .fontColor([$r('app.color.brand')])
@@ -457,22 +418,22 @@ export struct HomeProxySection {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-    .backgroundColor((group.now === name) ? $r('app.color.selected_background') : Color.Transparent)
+    .backgroundColor((row.selected) ? $r('app.color.selected_background') : Color.Transparent)
     .onClick(() => {
-      this.nodeSelect(group.name, name);
+      this.nodeSelect(row.group, row.name);
     })
   }
 
   /** 延迟颜色：不可用灰 / 超时红 / 陈旧弱化 / 新鲜按阈值绿黄红。 */
-  delayColor(name: string): ResourceColor {
-    const state = this.delayState(name);
+  delayColor(row: HomeProxyListRow): ResourceColor {
+    const state = row.delayState;
     if (state === 'unknown' || state === 'stale') {
       return $r('app.color.text_secondary');
     }
     if (state === 'timeout') {
       return $r('app.color.error');
     }
-    const delay = this.delayValue(name);
+    const delay = row.delay;
     if (delay === undefined) {
       return $r('app.color.text_secondary');
     }

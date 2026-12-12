@@ -7,9 +7,9 @@
 
 ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过系统 VPN 接管流量，由本机内核处理代理。仓库**只发布源码**，不提供官网安装入口、应用商店下载或预编译 HAP。
 
-当前 main：**v0.2.0（构建 1000009）**。维护者已确认当前构建通过真机验收；这不是全机型兼容性结论。现有 `v0.2.0` 标签仍指向较早的 1000004，不会移动。
+当前 main：**v0.2.0（构建 1000009）**。12 月 11 日基线通过维护者真机验收；12 月 12 日增量改动的验证范围见更新说明。现有 `v0.2.0` 标签仍指向较早的 1000004，不会移动。
 
-**本次更新：内核改为从源码构建。** 真机验收使用仓库锁定的 mihomo 源码（`f295ba6`）和鸿蒙适配补丁自行编译的 `libflclash.so`，不再沿用旧测试包中的 ClashBox 预编译内核。开发者可按[构建指南](docs/build.md)自行编译。
+**内核构建：改为从源码构建。** 真机验收使用仓库锁定的 mihomo 源码（`f295ba6`）和鸿蒙适配补丁自行编译的 `libflclash.so`，不再沿用旧测试包中的 ClashBox 预编译内核。开发者可按[构建指南](docs/build.md)自行编译。
 
 - [功能与操作指南](docs/guide/user-guide.md)
 - [更新说明](docs/release-notes/v0.2.0-build-1000009.md) · [验收范围](docs/guide/verification-status.md)
@@ -20,7 +20,7 @@ ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过�
 | 页&#8288;面&nbsp;&nbsp;&nbsp;&nbsp; | 能做什么 |
 | --- | --- |
 | 首&#8288;页 | 连接与断开；查看当前节点、实时上下行速率、本次连接流量、本机每份配置的当月累计；切换规则 / 全局 / 直连、选择代理组和节点、测延迟 |
-| 配&#8288;置 | 从订阅地址、节点分享链接、文件或二维码导入；启用、更新、编辑或删除配置 |
+| 配&#8288;置 | 从订阅地址、节点分享链接、文件或二维码导入；详情右上角保存名称、备注等修改，删除留在配置列表 |
 | 工&#8288;具 | 查看连接详情、请求记录、内核日志和 Geo 资源；在「设置」中调整 DNS、混合端口和外观 |
 
 首页、配置与工具使用原生叠放顶栏和紧凑悬浮胶囊；列表滚动到底时，在避开胶囊后再留 20vp。HarmonyOS 7（API 26）上按条件式使用原生沉浸光感：代码层与模拟器检查为条件适配，真机材质效果未在本轮验证，不支持材质时交由系统自适应。
@@ -41,7 +41,7 @@ ClashH 是用 ArkTS / ArkUI 开发的 HarmonyOS 代理客户端。应用通过�
 </p>
 <p align="center">
   <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：诊断和设置">
-  <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：查看和编辑配置">
+  <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：编辑配置并通过右上角勾选保存">
 </p>
 
 ## 从源码运行
@@ -168,7 +168,7 @@ ClashH 以 **GNU General Public License v3.0**（SPDX：<code>GPL-3.0-only</code
 | 对象 | 版本 | 说明 |
 | --- | --- | --- |
 | 标签 <code>v0.2.0</code> | 构建 1000004 | annotated tag，指向提交 <code>4ca679d</code>；标签提交内 versionName 0.2.0 |
-| main 当前源码 | 构建 1000009 | 标签之后另有 2 个提交；没有对应的发布标签 |
+| main 当前源码 | 构建 1000009 | 晚于现有标签；没有对应的发布标签 |
 
 历史标签保持原样，不移动、不重打。未来发布规则与只读核查方法见 [发布标签与源码版本对应](docs/notes/release-tags.md)；<code>scripts/check-release-consistency.sh</code> 与 <code>.github/workflows/release-tag-check.yml</code> 只校验未来标签。
 

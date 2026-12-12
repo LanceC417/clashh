@@ -320,55 +320,50 @@ export struct HomePage {
   @Builder
   private HomeRoot() {
     Stack({ alignContent: Alignment.Top }) {
-      Scroll() {
-        Column({ space: 12 }) {
-          // 连接控制卡片（按钮 + 状态）
-          Row() {
-            Column({ space: 4 }) {
-              Text(this.state.connected ? (this.state.currentNode || '已连接') :
-                (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(this.connectionStatus()).fontSize(11).fontColor($r('app.color.text_secondary'))
-              if (!this.state.connected && !this.state.connecting && this.connectError.length > 0) {
-                Text(this.connectError).fontSize(11).fontColor($r('app.color.error'))
-                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
-            Button((this.state.connecting || this.reconnecting) ? $r('app.string.home_connecting') :
-              (this.state.connected ? $r('app.string.home_disconnect') : $r('app.string.home_connect')))
-              .type(ButtonType.Capsule).height(36).fontSize(14).fontWeight(FontWeight.Medium)
-              .backgroundColor(this.state.connected ? $r('app.color.error') : $r('app.color.brand'))
-              .fontColor(Color.White).padding({ left: 20, right: 20 })
-              .enabled(!this.state.connecting && !this.reconnecting)
-              .onClick(() => this.onToggleConnect())
-          }
-          .padding(16).width('100%').borderRadius(16)
-          .backgroundColor($r('app.color.container_background'))
-          .alignItems(VerticalAlign.Center)
-
-          this.TrafficCard()
-
-          HomeProxySection({
-            active: this.active && this.appForeground,
-            currentProfile: this.state.currentProfile,
-            onGoConfig: () => this.onGoConfig()
-          })
-
-        }
-        .padding({ left: 16, right: 16, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
-          bottom: this.dockClearance + this.scrollInsets.bottom })
-        .width(PageWidth(this.widthBp, this.heightBp))
-        .constraintSize({ maxWidth: 840 })
-      }
-      .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
-      .backgroundColor($r('app.color.background'))
-      // 扩展滚动视口本身，而非仅扩展背景绘制。首尾留白属于可滚动内容。
-      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-      .align(Alignment.Top).scrollBar(BarState.Off)
-      .clipContent(ContentClipMode.BOUNDARY)
-      .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
+      HomeProxySection({
+        active: this.active && this.appForeground,
+        currentProfile: this.state.currentProfile,
+        onGoConfig: () => this.onGoConfig(),
+        overview: () => { this.HomeOverview(); },
+        contentWidth: PageWidth(this.widthBp, this.heightBp),
+        topInset: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
+        bottomInset: this.dockClearance + this.scrollInsets.bottom,
+        onViewportChange: (area: Area) => { this.edgeToEdge.measureScroll(area); }
+      })
     }
-    .width('100%').height('100%')
+    .width('100%').height('100%').backgroundColor($r('app.color.background'))
     .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureSafe(area); })
+  }
+
+  @Builder
+  private HomeOverview() {
+    Column({ space: 12 }) {
+      // 连接控制卡片（按钮 + 状态）
+      Row() {
+        Column({ space: 4 }) {
+          Text(this.state.connected ? (this.state.currentNode || '已连接') :
+            (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.connectionStatus()).fontSize(11).fontColor($r('app.color.text_secondary'))
+          if (!this.state.connected && !this.state.connecting && this.connectError.length > 0) {
+            Text(this.connectError).fontSize(11).fontColor($r('app.color.error'))
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+        Button((this.state.connecting || this.reconnecting) ? $r('app.string.home_connecting') :
+          (this.state.connected ? $r('app.string.home_disconnect') : $r('app.string.home_connect')))
+          .type(ButtonType.Capsule).height(36).fontSize(14).fontWeight(FontWeight.Medium)
+          .backgroundColor(this.state.connected ? $r('app.color.error') : $r('app.color.brand'))
+          .fontColor(Color.White).padding({ left: 20, right: 20 })
+          .enabled(!this.state.connecting && !this.reconnecting)
+          .onClick(() => this.onToggleConnect())
+      }
+      .padding(16).width('100%').borderRadius(16)
+      .backgroundColor($r('app.color.container_background'))
+      .alignItems(VerticalAlign.Center)
+
+      this.TrafficCard()
+
+    }.width('100%')
   }
 
   @Builder

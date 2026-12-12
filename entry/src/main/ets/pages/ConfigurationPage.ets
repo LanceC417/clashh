@@ -23,6 +23,7 @@ export struct ConfigurationPage {
   private readonly fileImportIcon: SymbolGlyphModifier =
     new SymbolGlyphModifier($r('sys.symbol.doc_text_badge_arrow_up'));
   private readonly qrImportIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.qrcode'));
+  private readonly saveIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.checkmark'));
   private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
   @StorageLink('currentWidthBreakpoint') widthBp: number = 1;
   @Prop @Watch('onActiveChanged') active: boolean = false;
@@ -369,21 +370,6 @@ export struct ConfigurationPage {
     }
   }
 
-  async deleteEditingProfile(): Promise<void> {
-    const profile = this.editingProfile();
-    if (!profile) return;
-    const confirmed = await this.confirm('删除 ' + profile.name + '?');
-    if (!confirmed) return;
-    try {
-      await this.getRepository().delete(profile);
-      await this.refresh();
-      this.pathStack.pop();
-      this.toast('已删除');
-    } catch (error) {
-      this.toast('删除失败: ' + (error as Error).message);
-    }
-  }
-
   confirm(message: string): Promise<boolean> {
     return new Promise((resolve) => {
       try {
@@ -582,20 +568,6 @@ export struct ConfigurationPage {
             .borderRadius(14)
             .clip(true)
 
-            Button(this.savingMetadata ? '保存中…' : '保存修改')
-              .height(42)
-              .width('100%')
-              .type(ButtonType.Capsule)
-              .enabled(!this.savingMetadata)
-              .onClick(() => this.saveProfileMetadata())
-
-            Button('删除配置')
-              .height(42)
-              .width('100%')
-              .type(ButtonType.Capsule)
-              .fontColor(Color.White)
-              .backgroundColor($r('app.color.error'))
-              .onClick(() => this.deleteEditingProfile())
           }
           .padding({ left: 12, right: 12, top: 12, bottom: 24 })
           .width('100%')
@@ -607,6 +579,12 @@ export struct ConfigurationPage {
         .scrollBar(BarState.Off)
       }
       .title('配置详情', this.destinationTitle)
+      .menus([{
+        value: this.savingMetadata ? '保存中…' : '保存',
+        symbolIcon: this.saveIcon,
+        isEnabled: !this.savingMetadata,
+        action: () => { this.saveProfileMetadata(); }
+      }])
       .hideBackButton(false)
       .width('100%')
       .height('100%')
