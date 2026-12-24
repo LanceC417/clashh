@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { ProxyViewModel } from '../viewmodel/ProxyViewModel';
 import { queryExitIp, ExitInfo } from '../service/ExitIp';
 import { desktopCore, DesktopCoreSnapshot, MULTIPLE_ACTIVE_EGRESSES } from '../desktop/DesktopCoreService';
-import { palette, DesktopPalette, L, formatRate, formatBytes, formatDuration, modeLabel, errorText, safeErrorDisplay } from '../desktop/DesktopKit';
+import { palette, DesktopPalette, L, formatRate, formatBytes, formatDuration, modeLabel, displayError, safeErrorDisplay } from '../desktop/DesktopKit';
 
 @Component
 export struct OverviewPage {
@@ -197,7 +197,7 @@ export struct OverviewPage {
       await this.modeVM.setMode(target);
       await desktopCore.refreshOnce();
     } catch (e) {
-      this.modeError = L(this.lang, '切换失败：', 'Switch failed: ') + errorText(e);
+      this.modeError = L(this.lang, '切换失败：', 'Switch failed: ') + displayError(e, this.lang);
     } finally { this.modeBusy = false; }
   }
 

@@ -11,7 +11,7 @@ import { DesktopConfigDraftStore } from './DesktopConfigDraft';
 import { previewDesktopProfile, queryDesktopAppliedProfile } from '../service/CoreSession';
 import { desktopConfigDiff, redactDesktopConfig } from '../utils/DesktopConfigPreview';
 import { DesktopCoreSnapshot, desktopCore } from './DesktopCoreService';
-import { DesktopPalette, errorText, formatBytes, formatDateTime, L, palette } from './DesktopKit';
+import { DesktopPalette, displayError, errorReason, errorText, formatBytes, formatDateTime, L, palette } from './DesktopKit';
 
 const SAMPLE_LIMIT: number = 12;
 const TOP_KEY_LIMIT: number = 24;
@@ -221,7 +221,7 @@ export struct ConfigPage {
       }
     } catch (error) {
       if (token === this.refreshEpoch && this.pageAlive) {
-        this.loadError = errorText(error);
+        this.loadError = displayError(error, this.lang);
         if (!this.loaded) {
           this.profiles = [];
           this.currentUid = '';
@@ -252,7 +252,7 @@ export struct ConfigPage {
       this.rulePhase = 'ready';
     } catch (error) {
       if (token === this.ruleEpoch && this.pageAlive) {
-        this.ruleError = errorText(error);
+        this.ruleError = displayError(error, this.lang);
         this.rulePhase = 'error';
       }
     }
@@ -407,7 +407,7 @@ export struct ConfigPage {
       const rule = buildDesktopRule(this.ruleFormType, this.ruleFormValue, this.ruleFormTarget, this.ruleTargets);
       this.ruleDraftText = replaceDesktopRule(splitDesktopRules(this.ruleDraftText), this.ruleFormIndex, rule).join('\n');
       this.resetRuleForm();
-    } catch (_) { this.notify('error', L(this.lang, '规则未添加：检查匹配值、现有策略、重复项或 2000 条限制。', 'Rule unchanged: check value, existing policy, duplicate rule or 2,000-rule limit.')); }
+    } catch (error) { this.notify('error', L(this.lang, '规则未添加：检查匹配值、现有策略、重复项或 2000 条限制。', 'Rule unchanged: check value, existing policy, duplicate rule or 2,000-rule limit.') + errorReason(error, this.lang)); }
   }
   private moveRule(row: RuleRow, delta: number): void {
     try { this.ruleDraftText = moveDesktopRule(splitDesktopRules(this.ruleDraftText), row.index, delta).join('\n'); this.resetRuleForm(); }
@@ -423,7 +423,7 @@ export struct ConfigPage {
       await this.draftStore().write('rules-' + this.ruleDraftUid, { schema: 1, uid: this.ruleDraftUid, name: '', body: this.ruleDraftText, baseline: '', savedAt: Date.now() });
       this.ruleSavedText = this.ruleDraftText;
       this.notify('success', L(this.lang, '规则草稿已保存到本机，重开编辑时恢复；尚未应用。', 'Rule draft saved locally and restored when reopened; not applied.'));
-    } catch (_) { this.notify('error', L(this.lang, '规则草稿保存失败，编辑内容仍保留。', 'Rule draft could not be saved; editor text is retained.')); }
+    } catch (error) { this.notify('error', L(this.lang, '规则草稿保存失败，编辑内容仍保留。', 'Rule draft could not be saved; editor text is retained.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -450,7 +450,7 @@ export struct ConfigPage {
       }
       this.ruleTargets = targets; this.ruleFilter = ''; this.resetRuleForm();
       if (saved !== undefined) this.notify('info', L(this.lang, '已恢复本机保存的规则草稿，尚未应用。', 'Saved local rule draft restored; not applied.'));
-    } catch (_) { this.notify('error', L(this.lang, '规则读取失败。', 'Could not read rules.')); }
+    } catch (error) { this.notify('error', L(this.lang, '规则读取失败。', 'Could not read rules.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -477,9 +477,9 @@ export struct ConfigPage {
       this.notify('success', L(this.lang, '规则已应用并保存，原始订阅不变。', 'Rule choice applied and saved; source unchanged.'));
     } catch (e) {
       const detail = errorText(e);
-      this.notify('error', detail.includes('ROLLBACK_FAILED')
+      this.notify('error', (detail.includes('ROLLBACK_FAILED')
         ? L(this.lang, '规则应用失败且回滚未确认，请检查诊断，不要继续切换。', 'Rule apply failed and rollback is unconfirmed. Check diagnostics before further changes.')
-        : L(this.lang, '规则未能应用，未确认新规则生效。', 'Rule override not applied; new rules are unconfirmed.'));
+        : L(this.lang, '规则未能应用，未确认新规则生效。', 'Rule override not applied; new rules are unconfirmed.')) + errorReason(e, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -512,7 +512,7 @@ export struct ConfigPage {
       this.draftBaseline = ''; this.draftSourceUid = ''; this.draftChecked = false; this.draftVisible = true;
       this.draftSavedSignature = this.sourceDraftSignature();
       if (saved !== undefined) this.notify('info', L(this.lang, '已恢复上次保存的本机草稿。', 'Saved local draft restored.'));
-    } catch (_) { this.notify('error', L(this.lang, '草稿无法读取，原草稿文件保留，未创建新草稿。', 'Draft could not be read; its file is retained and no replacement was created.')); }
+    } catch (error) { this.notify('error', L(this.lang, '草稿无法读取，原草稿文件保留，未创建新草稿。', 'Draft could not be read; its file is retained and no replacement was created.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -528,7 +528,7 @@ export struct ConfigPage {
       this.draftChecked = false; this.draftVisible = true; this.importPane = 'manual';
       this.draftSavedSignature = this.sourceDraftSignature();
       if (saved !== undefined) this.notify('info', L(this.lang, '已恢复本机草稿；保存时会检查原文件是否发生变化。', 'Saved local draft restored; saving checks whether the source changed.'));
-    } catch (_) { this.notify('error', L(this.lang, '无法读取本地配置或草稿，未修改原文件。', 'Could not read local source or draft; source unchanged.')); }
+    } catch (error) { this.notify('error', L(this.lang, '无法读取本地配置或草稿，未修改原文件。', 'Could not read local source or draft; source unchanged.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -540,7 +540,7 @@ export struct ConfigPage {
         body: this.draftYaml, baseline: this.draftBaseline, savedAt: Date.now() });
       this.draftSavedSignature = this.sourceDraftSignature();
       this.notify('success', L(this.lang, '草稿已保存到本机，重开编辑可恢复；未覆盖配置或应用。', 'Draft saved locally and can be restored; source and runtime unchanged.'));
-    } catch (_) { this.notify('error', L(this.lang, '草稿保存失败（名称或大小超限、存储异常），当前编辑仍保留。', 'Draft not saved (name/size limit or storage failure); editor text retained.')); }
+    } catch (error) { this.notify('error', L(this.lang, '草稿保存失败（名称或大小超限、存储异常），当前编辑仍保留。', 'Draft not saved (name/size limit or storage failure); editor text retained.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -556,7 +556,7 @@ export struct ConfigPage {
       this.draftYaml = body; this.draftBaseline = body; this.draftChecked = false;
       this.draftName = this.findProfile(this.draftSourceUid)?.name ?? ''; this.draftSavedSignature = this.sourceDraftSignature();
       this.notify('success', L(this.lang, '已丢弃草稿并重新读取，原始配置未修改。', 'Draft discarded and source reread; original profile unchanged.'));
-    } catch (_) { this.notify('error', L(this.lang, '重读失败，当前编辑内容保留。', 'Reread failed; editor text retained.')); }
+    } catch (error) { this.notify('error', L(this.lang, '重读失败，当前编辑内容保留。', 'Reread failed; editor text retained.') + errorReason(error, this.lang)); }
     finally { this.endBusy(); }
   }
 
@@ -572,8 +572,8 @@ export struct ConfigPage {
       this.draftSourceUid = ''; this.draftBaseline = body;
       this.draftChecked = false;
       this.draftVisible = true; this.draftSavedSignature = this.sourceDraftSignature();
-    } catch (_) {
-      this.notify('error', L(this.lang, '读取配置正文失败。', 'Could not read profile YAML.'));
+    } catch (error) {
+      this.notify('error', L(this.lang, '读取配置正文失败。', 'Could not read profile YAML.') + errorReason(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -594,7 +594,7 @@ export struct ConfigPage {
       this.draftChecked = true;
       this.notify('success', L(this.lang, '草稿通过结构及内核解析检查，尚未写入或应用。', 'Draft passed structure and core parsing; nothing was saved or applied.'));
     } catch (error) {
-      this.notify('error', L(this.lang, '草稿校验失败，未修改任何配置。', 'Draft validation failed; no profiles changed.'));
+      this.notify('error', L(this.lang, '草稿校验失败，未修改任何配置。', 'Draft validation failed; no profiles changed.') + errorReason(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -623,8 +623,8 @@ export struct ConfigPage {
       this.notify('error', code.includes('DRAFT_CONFLICT')
         ? L(this.lang, '原文件已发生变化，未覆盖。请保留草稿，关闭后重新读取原文件。', 'Source changed; nothing overwritten. Keep the draft and reopen the source.')
         : code.includes('ROLLBACK_FAILED')
-          ? L(this.lang, '保存失败且回滚未确认，安全副本已保留；请先处理恢复，不要继续连接。', 'Save failed and rollback is unconfirmed. Safety snapshot retained; recover it before connecting.')
-          : L(this.lang, '草稿未能保存；请检查名称、YAML，并确认已断开。编辑内容仍保留。', 'Draft not saved. Check name/YAML and confirm disconnection. Editor text retained.'));
+          ? (L(this.lang, '保存失败且回滚未确认，安全副本已保留；请先处理恢复，不要继续连接。', 'Save failed and rollback is unconfirmed. Safety snapshot retained; recover it before connecting.') + errorReason(error, this.lang))
+          : (L(this.lang, '草稿未能保存；请检查名称、YAML，并确认已断开。编辑内容仍保留。', 'Draft not saved. Check name/YAML and confirm disconnection. Editor text retained.') + errorReason(error, this.lang)));
       await this.refreshStore(false);
     } finally { this.endBusy(); }
   }
@@ -648,7 +648,7 @@ export struct ConfigPage {
         this.notify('success', L(this.lang, `已导入并校验「${imported.name}」为本地配置；当前配置未改变，可在列表设为当前。`, `Imported and validated “${imported.name}” as a local profile. The current profile is unchanged; use Set current in the list when ready.`));
       }
     } catch (error) {
-      this.notify('error', L(this.lang, '导入本机 YAML 失败：', 'Failed to import the local YAML file: ') + errorText(error));
+      this.notify('error', L(this.lang, '导入本机 YAML 失败：', 'Failed to import the local YAML file: ') + displayError(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -683,7 +683,7 @@ export struct ConfigPage {
         this.notify('success', L(this.lang, `订阅「${imported.name}」已下载、校验并保存；当前配置未改变。`, `Subscription “${imported.name}” was downloaded, validated and saved. The current profile is unchanged.`));
       }
     } catch (error) {
-      this.notify('error', L(this.lang, '导入 URL 订阅失败：', 'URL subscription import failed: ') + errorText(error));
+      this.notify('error', L(this.lang, '导入 URL 订阅失败：', 'URL subscription import failed: ') + displayError(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -700,7 +700,7 @@ export struct ConfigPage {
         return rows.join('\n');
       }
     }
-    return L(this.lang, '分享链接导入失败：', 'Share link import failed: ') + errorText(error);
+    return L(this.lang, '分享链接导入失败：', 'Share link import failed: ') + displayError(error, this.lang);
   }
 
   private async importShareLinks(): Promise<void> {
@@ -735,7 +735,7 @@ export struct ConfigPage {
         : L(this.lang, '已设为当前并写入仓库索引。仅切换当前选择，未连接或加载内核；在概览连接时使用此配置。', 'Set as current in the repository index. Only the current selection changed; the core was not connected or loaded. Overview will use it when you connect.');
       this.notify('success', message);
     } catch (error) {
-      this.notify('error', L(this.lang, '设为当前失败：', 'Could not set the current profile: ') + errorText(error));
+      this.notify('error', L(this.lang, '设为当前失败：', 'Could not set the current profile: ') + displayError(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -752,7 +752,7 @@ export struct ConfigPage {
         ? L(this.lang, '已置顶：仅更新仓库 pinnedAt 用于排序，不切换当前配置，也不修改 YAML。', 'Pinned: only the repository pinnedAt sort field changed. The current profile and YAML were not changed.')
         : L(this.lang, '已取消置顶：仅更新排序元数据，当前配置与 YAML 未改变。', 'Unpinned: only sort metadata changed. The current profile and YAML were not changed.'));
     } catch (error) {
-      this.notify('error', L(this.lang, '更新置顶状态失败：', 'Could not update pin state: ') + errorText(error));
+      this.notify('error', L(this.lang, '更新置顶状态失败：', 'Could not update pin state: ') + displayError(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -773,7 +773,7 @@ export struct ConfigPage {
         ? L(this.lang, '已把自动检查设置为开启并保存到仓库；本操作不会立即启动一次检查。', 'Automatic checks are now enabled in the repository. This action does not immediately run a check.')
         : L(this.lang, '已把自动检查设置为关闭并保存到仓库；本操作不会停止已经在进行的更新。', 'Automatic checks are now disabled in the repository. This action does not stop an update already in progress.'));
     } catch (error) {
-      this.notify('error', L(this.lang, '保存自动检查设置失败：', 'Could not save automatic-check preference: ') + errorText(error));
+      this.notify('error', L(this.lang, '保存自动检查设置失败：', 'Could not save automatic-check preference: ') + displayError(error, this.lang));
     } finally { this.endBusy(); }
   }
 
@@ -813,7 +813,7 @@ export struct ConfigPage {
         this.notify('success', L(this.lang, '订阅更新流程已完成，仓库已保存检查记录。', 'The subscription update flow completed and the repository recorded the check.'));
       }
     } catch (error) {
-      this.notify('error', L(this.lang, '更新订阅失败：', 'Subscription update failed: ') + errorText(error));
+      this.notify('error', L(this.lang, '更新订阅失败：', 'Subscription update failed: ') + displayError(error, this.lang));
       await this.refreshStore(false);
     } finally { this.endBusy(); }
   }
@@ -853,7 +853,7 @@ export struct ConfigPage {
       await this.refreshStore(false);
       this.notify('success', L(this.lang, `已删除「${latest.name}」，当前选择已按剩余配置刷新，历史流量保留。`, `Deleted “${latest.name}”; current selection refreshed from remaining profiles. Traffic history retained.`));
     } catch (error) {
-      this.notify('error', L(this.lang, '删除配置失败：', 'Could not delete the profile: ') + errorText(error));
+      this.notify('error', L(this.lang, '删除配置失败：', 'Could not delete the profile: ') + displayError(error, this.lang));
       await this.refreshStore(false);
     } finally { this.endBusy(); }
   }
@@ -927,7 +927,7 @@ export struct ConfigPage {
         this.notify('success', L(this.lang, '本地配置的名称和描述已保存到仓库元数据；原始 YAML 正文未修改。', 'Local profile name and description were saved as repository metadata. The YAML body was not modified.'));
       }
     } catch (error) {
-      const failure: string = L(this.lang, '保存配置信息失败：', 'Could not save profile metadata: ') + errorText(error);
+      const failure: string = L(this.lang, '保存配置信息失败：', 'Could not save profile metadata: ') + displayError(error, this.lang);
       this.editError = failure;
       this.notify('error', failure);
       await this.refreshStore(false);
@@ -1609,9 +1609,9 @@ export struct ConfigPage {
       this.parameterUid = ''; await this.refreshStore(false);
       this.notify('success', L(this.lang, '独立参数已保存，订阅更新不会覆盖；原始内容未修改。', 'Independent settings saved and survive subscription updates; source unchanged.'));
     } catch (error) {
-      this.notify('error', errorText(error).includes('ROLLBACK_FAILED')
+      this.notify('error', (errorText(error).includes('ROLLBACK_FAILED')
         ? L(this.lang, '参数应用失败且回退未确认，请先检查诊断。', 'Parameter apply failed and rollback is unconfirmed. Check diagnostics first.')
-        : L(this.lang, '参数未应用成功，原设置已保留或恢复。', 'Parameters not applied; prior settings retained or restored.'));
+        : L(this.lang, '参数未应用成功，原设置已保留或恢复。', 'Parameters not applied; prior settings retained or restored.')) + errorReason(error, this.lang));
     } finally { this.endBusy(); }
   }
   @Builder private parameterDraftPanel() {
@@ -1700,9 +1700,9 @@ export struct ConfigPage {
       if (epoch !== this.previewEpoch || !this.pageAlive || this.selectedUid !== profile.uid) return;
       this.previewUid = profile.uid; this.previewKind = kind;
       this.previewText = text.length > 200000 ? text.slice(0, 200000) + '\n…' : text;
-    } catch (_) {
+    } catch (error) {
       if (epoch === this.previewEpoch) this.previewReveal = false;
-      if (epoch === this.previewEpoch && this.pageAlive) this.notify('error', L(this.lang, '预览未能读取（内核不可用、内容过大或配置不合法），没有应用或修改配置。', 'Preview unavailable (core, size limit or invalid configuration). No configuration was applied or changed.'));
+      if (epoch === this.previewEpoch && this.pageAlive) this.notify('error', L(this.lang, '预览未能读取（内核不可用、内容过大或配置不合法），没有应用或修改配置。', 'Preview unavailable (core, size limit or invalid configuration). No configuration was applied or changed.') + errorReason(error, this.lang));
     } finally { if (epoch === this.previewEpoch) this.previewBusy = false; }
   }
 

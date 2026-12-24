@@ -131,22 +131,27 @@ export async function writeLanguageMirror(context: common.Context | null, langua
   }
 }
 
-/** Read-only extension-side lookup. Any missing/corrupt mirror safely falls back to Chinese. */
-export function readLanguageMirror(context: common.Context | null): EffectiveLanguage {
+/** The mirrored desktop language, or undefined when the desktop app never saved a readable one. */
+export function readSavedLanguageMirror(context: common.Context | null): EffectiveLanguage | undefined {
   const target: string = mirrorPath(context);
   if (target.length === 0) {
-    return 'zh';
+    return undefined;
   }
   try {
     if (!fileIo.accessSync(target)) {
-      return 'zh';
+      return undefined;
     }
     const value: string = fileIo.readTextSync(target).trim();
-    return value === 'en' || value === 'zh' ? value : 'zh';
+    return value === 'en' || value === 'zh' ? value : undefined;
   } catch (error) {
-    console.warn('[DesktopPlatformShared] language mirror read failed; using zh');
-    return 'zh';
+    console.warn('[DesktopPlatformShared] language mirror read failed');
+    return undefined;
   }
+}
+
+/** Read-only extension-side lookup. Any missing/corrupt mirror safely falls back to Chinese. */
+export function readLanguageMirror(context: common.Context | null): EffectiveLanguage {
+  return readSavedLanguageMirror(context) ?? 'zh';
 }
 
 // Positional primitives avoid ArkTS structural typing when called with the service snapshot in ArkUI.

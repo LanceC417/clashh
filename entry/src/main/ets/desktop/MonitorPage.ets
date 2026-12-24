@@ -5,7 +5,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ClashClient, ClashClientState, ConnectionInfo, RpcMethod, RpcResult } from 'proxy_core';
 import { redactDesktopLogPayload } from './DesktopPrivacy';
 import { desktopCore, DesktopCoreSnapshot, MULTIPLE_ACTIVE_EGRESSES } from './DesktopCoreService';
-import { DesktopPalette, errorText, formatBytes, formatRate, formatTime, L, LOG_INTERVALS, modeLabel, palette, safeErrorDisplay } from './DesktopKit';
+import { DesktopPalette, displayError, errorText, formatBytes, formatRate, formatTime, L, LOG_INTERVALS, modeLabel, palette, safeErrorDisplay } from './DesktopKit';
 import { buildDiagnosticsText, emptyProbeOutcome, exportDiagnostics, LogIndexDataSource, LogViewEntry, matchesLogLevel, MonitorLogEntry, parseMonitorLog, probeErrorOutcome, ProbeOutcome, ProbeRoute, ProbeSession, ProbeStatus } from './DesktopMonitorService';
 import { MONITOR_TARGETS, PROBE_CATEGORIES, ProbeCategory, ProbeCategoryInfo, ProbeTarget, selectProbeTargets } from './DesktopSiteCatalog';
 
@@ -373,7 +373,7 @@ export struct MonitorPage {
       this.connNotice = L(this.lang, '核心已接受关闭请求，列表将随下一次真实快照刷新。', 'The core accepted the close request; the list refreshes with the next live snapshot.');
       await this.refreshAfterConnectionChange();
     } catch (error) {
-      this.connError = L(this.lang, '关闭连接失败：', 'Failed to close connection: ') + errorText(error);
+      this.connError = L(this.lang, '关闭连接失败：', 'Failed to close connection: ') + displayError(error, this.lang);
     } finally {
       this.connBusy = false;
     }
@@ -393,7 +393,7 @@ export struct MonitorPage {
       this.connNotice = L(this.lang, '核心已接受全部关闭请求，列表将随下一次真实快照刷新。', 'The core accepted the clear request; the list refreshes with the next live snapshot.');
       await this.refreshAfterConnectionChange();
     } catch (error) {
-      this.connError = L(this.lang, '关闭全部连接失败：', 'Failed to clear connections: ') + errorText(error);
+      this.connError = L(this.lang, '关闭全部连接失败：', 'Failed to clear connections: ') + displayError(error, this.lang);
     } finally {
       this.connBusy = false;
     }
@@ -847,7 +847,7 @@ export struct MonitorPage {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
       this.diagNotice = L(this.lang, '脱敏诊断已复制到系统剪贴板；未上传网络。', 'Sanitized diagnostics copied to the system clipboard; nothing was uploaded.');
     } catch (error) {
-      this.diagError = L(this.lang, '复制诊断失败：', 'Failed to copy diagnostics: ') + errorText(error);
+      this.diagError = L(this.lang, '复制诊断失败：', 'Failed to copy diagnostics: ') + displayError(error, this.lang);
     } finally {
       this.diagBusy = false;
     }
@@ -865,7 +865,7 @@ export struct MonitorPage {
     } catch (error) {
       const detail = error as MonitorErrorWithCode;
       const code = detail && detail.code !== undefined ? ' [' + String(detail.code) + ']' : '';
-      this.diagError = L(this.lang, '导出诊断失败：', 'Failed to export diagnostics: ') + errorText(error) + code;
+      this.diagError = L(this.lang, '导出诊断失败：', 'Failed to export diagnostics: ') + displayError(error, this.lang) + code;
     } finally {
       this.diagBusy = false;
     }

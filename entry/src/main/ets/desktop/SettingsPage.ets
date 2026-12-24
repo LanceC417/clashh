@@ -16,6 +16,7 @@ import {
   normalizePrefs,
   FONT_CHOICES,
   L,
+  displayError,
   errorText,
   safeErrorDisplay,
   formatBytes,
@@ -205,7 +206,7 @@ export struct SettingsPage {
   }
 
   private failureDetail(error: Object | null | undefined): string {
-    const raw = errorText(error);
+    const raw = displayError(error, this.lang);
     return raw.length > 0 ? raw : L(this.lang, '未知错误', 'Unknown error');
   }
 
@@ -699,8 +700,8 @@ export struct SettingsPage {
       } catch (error) {
         this.restoreNoticeTone = 'warning';
         this.restoreNotice = L(this.lang,
-          '还原已由备份服务完成，但刷新页面状态时发生错误：' + errorText(error) + '。不要重复还原；请重新读取或重新测量核对实际状态。',
-          'The backup service completed the restore, but refreshing page state failed: ' + errorText(error) + '. Do not restore again; reload or remeasure to verify the actual state.');
+          '还原已由备份服务完成，但刷新页面状态时发生错误：' + displayError(error, this.lang) + '。不要重复还原；请重新读取或重新测量核对实际状态。',
+          'The backup service completed the restore, but refreshing page state failed: ' + displayError(error, this.lang) + '. Do not restore again; reload or remeasure to verify the actual state.');
       }
     } finally {
       this.backupBusy = false;
@@ -1138,7 +1139,7 @@ export struct SettingsPage {
       await desktopTrafficLedger.clearHistory();
       this.ledgerError = false; this.ledgerMessage = L(this.lang, '流量历史已清理', 'Traffic history cleared');
     } catch (e) {
-      this.ledgerError = true; this.ledgerMessage = L(this.lang, '清理失败：', 'Clear failed: ') + errorText(e);
+      this.ledgerError = true; this.ledgerMessage = L(this.lang, '清理失败：', 'Clear failed: ') + displayError(e, this.lang);
     } finally { this.ledgerBusy = false; }
   }
 

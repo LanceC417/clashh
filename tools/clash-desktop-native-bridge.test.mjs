@@ -426,7 +426,7 @@ test('desktop proxy page exposes update only for updatable sources and received 
   assert.match(updateHandler, /if \(!this\.canUpdateProvider\(provider\)\) return;/);
   assert.match(updateHandler, /this\.updatingProvider = providerName/);
   assert.match(updateHandler, /const groupsRefreshed: boolean = await this\.vm\.updateProvider\(providerName\)/);
-  assert.match(updateHandler, /catch \(e\) \{[\s\S]*?this\.actionError = L\(this\.lang, '更新资源失败：', 'Could not update resource: '\) \+ errorText\(e\)/);
+  assert.match(updateHandler, /catch \(e\) \{[\s\S]*?this\.actionError = L\(this\.lang, '更新资源失败：', 'Could not update resource: '\) \+ displayError\(e, this\.lang\)/);
   assert.match(updateHandler, /finally \{[\s\S]*?this\.updatingProvider = ''/);
   assert.ok(updateHandler.indexOf('await this.vm.updateProvider') < updateHandler.indexOf('await this.loadProviders()'), 'providers are reread only after the kernel confirmation');
   assert.match(desktopPageSource, /this\.updatingProvider\.length === 0/);

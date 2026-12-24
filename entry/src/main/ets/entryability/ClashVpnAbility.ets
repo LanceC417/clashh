@@ -1,3 +1,4 @@
+import { bindExtensionTextLanguage } from '../desktop/DesktopTextLanguage';
 import { waitForNetworkEvidence } from '../service/VpnPresence';
 // ClashVpnAbility：系统 VPN 扩展与 mihomo 内核的宿主进程。
 
@@ -353,7 +354,7 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
     console.info(TAG, 'onCreate 启动 VPN 服务');
     try {
       AppState.init(this.context.filesDir);
-      I18n.init(this.context.resourceManager);
+      bindExtensionTextLanguage(this.context);
       const vpnService = new ClashVpnServiceImpl(this.context);
       this.proxyService = new SocketProxyService(this.context, vpnService);
       await this.proxyService.startService();

@@ -37,6 +37,7 @@ const shortcutKeys = [
 ];
 
 const serviceExecutable = stripTypeScriptTypes(withoutModuleSyntax(serviceSource));
+const textLanguageExecutable = stripTypeScriptTypes(withoutModuleSyntax(read('desktop/DesktopTextLanguage.ets')));
 const sharedExecutable = stripTypeScriptTypes(withoutModuleSyntax(sharedSource));
 
 function deferred() {
@@ -200,6 +201,8 @@ function createPlatformHarness(options = {}) {
   const context = options.context || {
     filesDir: '/data/storage/el2/base/haps/entry/files',
     resourceManager: {
+      getOverrideConfiguration() { return { locale: 'system', colorMode: 1 }; },
+      getOverrideResourceManager(config) { calls.push(['resources.override', config.locale]); return { locale: config.locale }; },
       getRawFileContentSync(name) {
         calls.push(['rawfile.read', name]);
         const bytes = rawIcons.get(name);
@@ -228,14 +231,15 @@ function createPlatformHarness(options = {}) {
   };
 
   const factory = new Function(
-    'autoStartupManager', 'deviceInfo', 'KeyCode', 'inputConsumer', 'image', 'statusBarManager', 'AppStorage', 'canIUse', 'preferences', 'fileIo',
-    sharedExecutable + '\n' + serviceExecutable + '\nreturn { desktopPlatformService, DESKTOP_HOTKEY_COUNT };'
+    'autoStartupManager', 'deviceInfo', 'KeyCode', 'inputConsumer', 'image', 'statusBarManager', 'AppStorage', 'canIUse', 'preferences', 'fileIo', 'I18n',
+    sharedExecutable + '\n' + textLanguageExecutable + '\n' + serviceExecutable + '\nreturn { desktopPlatformService, DESKTOP_HOTKEY_COUNT };'
   );
   const canIUse = capability => {
     assert.equal(capability, 'SystemCapability.PCService.StatusBarManager');
     return options.statusBarSyscap !== false;
   };
-  const exported = factory(autoStartupManager, deviceInfo, KeyCode, inputConsumer, image, statusBarManager, AppStorage, canIUse, options.preferences || mockPreferences(), options.fileIo || mockFileIo());
+  const exported = factory(autoStartupManager, deviceInfo, KeyCode, inputConsumer, image, statusBarManager, AppStorage, canIUse, options.preferences || mockPreferences(), options.fileIo || mockFileIo(),
+    { init(manager) { calls.push(['i18n.init', manager.locale]); } });
   const call = name => calls.filter(entry => entry[0] === name);
   const fireHotkey = finalKey => {
     const live = subscriptions.filter(entry => entry.options.finalKey === finalKey);
@@ -1303,6 +1307,73 @@ test('status-bar language follows saved app preference across processes via atom
   assert.equal(h.call('prefs.put').filter(entry => entry[1] === 'clashh_desktop').length, 0, 'desktop language sync never writes UI or phone preferences');
   assert.equal(extensionView.readLanguageMirror({ filesDir: '/missing' }), 'zh', 'missing mirror falls back to zh');
   assert.equal(createSharedProbe({ fileIo: mockFileIo({ files: { '/f/clashh_desktop_language.mirror': 'corrupt' } }) }).readLanguageMirror({ filesDir: '/f' }), 'zh');
+});
+
+const hasChinese = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
+const platformMessages = state => [state.statusBarMessage, state.hotkeyMessage, state.autoStartupMessage];
+const englishPrefs = extra => mockPreferences({ names: { clashh_desktop: { language: 'en' } }, ...extra });
+
+test('English users get English desktop-feature messages in success, conflict, failure and teardown states', async () => {
+  const failing = () => { throw sdkError(1010710004); };
+  const scenarios = [
+    {}, { deviceType: 'phone' }, { sdkApiVersion: 12 }, { sdkApiVersion: 20 },
+    { behavior: { statusProbe: () => false, autoSupported: () => false } },
+    { behavior: { statusProbe: failing, autoStatus: () => { throw sdkError(16000050); }, hotkeyOn: () => { throw sdkError(801); } } },
+    { behavior: { add: failing, autoStatus: () => false, hotkeyOn: () => { throw sdkError(4200002); } } },
+    { behavior: { add: () => { throw sdkError(1010710003); }, hotkeyOn: () => { throw sdkError(4200003); } } },
+    { behavior: { add: () => { throw sdkError(7, 'native reason'); }, hotkeyOn: (_t, o) => { if (o.finalKey === KeyCode.KEYCODE_4) throw sdkError(9, 'native reason'); } } },
+    { preferences: englishPrefs({ saveFail: true }) }
+  ];
+  for (const [index, scenario] of scenarios.entries()) {
+    const h = createPlatformHarness({ preferences: englishPrefs(), ...scenario });
+    const seen = [];
+    h.service.subscribe(state => seen.push(...platformMessages(state)));
+    await h.service.init(h.context);
+    await h.service.registerStatusBar(); await h.service.enableHotkeys(); await h.service.refreshAll();
+    await h.service.removeStatusBar(); await h.service.removeStatusBar(); await h.service.disableHotkeys(); await h.service.refreshAll();
+    await h.service.registerStatusBar(); await h.service.enableHotkeys();
+    await h.service.onMainWindowDestroyed();
+    seen.push(...platformMessages(h.service.state()));
+    const spoken = seen.filter(message => message.length > 0);
+    assert.ok(spoken.length > 0);
+    assert.deepEqual(spoken.filter(message => hasChinese.test(message)), [], 'scenario ' + index);
+  }
+});
+
+test('existing desktop-feature messages follow a language switch and keep the native reason', async () => {
+  const h = createPlatformHarness({ preferences: englishPrefs(), behavior: { add: () => { throw sdkError(7, 'native reason'); } } });
+  await h.service.init(h.context);
+  assert.match(h.service.state().statusBarMessage, /failed.*7.*native reason/);
+  const seen = [];
+  h.service.subscribe(state => seen.push(state.hotkeyMessage));
+  await h.service.syncAppLanguage('zh');
+  assert.equal(seen.at(-1), '全部全局热键已启用', 'subscribers are told about the new language');
+  assert.match(h.service.state().statusBarMessage, /失败（7）：native reason/);
+  await h.service.syncAppLanguage('en');
+  assert.doesNotMatch(seen.at(-1), hasChinese);
+});
+
+test('shared resource messages follow the desktop language without changing the app language', async () => {
+  const h = createPlatformHarness({ preferences: englishPrefs() });
+  await h.service.init(h.context);
+  assert.equal(h.call('i18n.init').at(-1)[1], 'en_US');
+  await h.service.syncAppLanguage('zh');
+  assert.equal(h.call('i18n.init').at(-1)[1], 'zh_CN');
+});
+
+test('the VPN extension binds desktop language only when the desktop app has saved one', () => {
+  const run = (deviceType, files) => {
+    const inits = [];
+    const base = { locale: 'system', getOverrideConfiguration: () => ({ locale: 'system' }), getOverrideResourceManager: config => ({ locale: config.locale }) };
+    const bind = new Function('fileIo', 'I18n', 'deviceInfo', 'preferences', sharedExecutable + textLanguageExecutable + ';return bindExtensionTextLanguage;')(
+      mockFileIo({ files }), { init: manager => inits.push(manager.locale) }, { deviceType }, mockPreferences());
+    bind({ filesDir: '/f', resourceManager: base });
+    return inits.at(-1);
+  };
+  const mirror = { '/f/clashh_desktop_language.mirror': 'en' };
+  assert.equal(run('2in1', mirror), 'en_US');
+  assert.equal(run('2in1', {}), 'system');
+  assert.equal(run('phone', mirror), 'system');
 });
 
 test('language mirror falls back to zh on rename failure and removes temp without touching old mirror', async () => {

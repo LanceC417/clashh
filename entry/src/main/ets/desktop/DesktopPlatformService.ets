@@ -11,6 +11,7 @@ import {
   STATUS_BAR_REQUESTED_KEY, HOTKEY_REQUESTED_KEY, loadDesktopPlatformFlags, saveDesktopPlatformFlag,
   readSavedApplicationLanguage, resolveEffectiveLanguage, writeLanguageMirror
 } from './DesktopPlatformShared';
+import { bindTextLanguage } from './DesktopTextLanguage';
 
 export type DesktopPlatformState = 'unknown' | 'checking' | 'available' | 'unavailable' | 'error' | 'disabled';
 
@@ -62,14 +63,28 @@ function errorCodeOf(error: Object): number {
   return typeof code === 'number' ? code : 0;
 }
 
-function describeError(action: string, error: Object): string {
+/** 状态文案同时保存两种语言，展示时才选取：切换语言后已有的提示也会一起更新。 */
+class PlatformText {
+  readonly zh: string;
+  readonly en: string;
+  constructor(zh: string, en: string) { this.zh = zh; this.en = en; }
+  plus(next: PlatformText): PlatformText { return new PlatformText(this.zh + next.zh, this.en + next.en); }
+  static join(parts: PlatformText[]): PlatformText {
+    return new PlatformText(parts.map((part: PlatformText): string => part.zh).join('；'),
+      parts.map((part: PlatformText): string => part.en).join('; '));
+  }
+}
+const NO_TEXT: PlatformText = new PlatformText('', '');
+
+function describeError(action: PlatformText, error: Object): PlatformText {
   const code = errorCodeOf(error);
-  if (code === 1010710003) return action + '失败：系统调用过于频繁，请稍后重试';
-  if (code === 1010710004) return action + '失败：当前无前台窗口，请先显示 ClashH 主窗口后重试';
-  if (code === 801) return action + '失败：当前设备或系统不支持此能力';
-  if (code === 16000050) return action + '失败：系统内部错误，请稍后重试';
+  if (code === 1010710003) return action.plus(new PlatformText('失败：系统调用过于频繁，请稍后重试', ' failed: too many system calls; try again shortly.'));
+  if (code === 1010710004) return action.plus(new PlatformText('失败：当前无前台窗口，请先显示 ClashH 主窗口后重试', ' failed: no window is in the foreground. Show the ClashH main window and retry.'));
+  if (code === 801) return action.plus(new PlatformText('失败：当前设备或系统不支持此能力', ' failed: this device or system does not support the feature.'));
+  if (code === 16000050) return action.plus(new PlatformText('失败：系统内部错误，请稍后重试', ' failed: internal system error; try again later.'));
   const message = (error as BusinessError).message;
-  return action + '失败' + (code !== 0 ? '（' + code + '）' : '') + (message ? '：' + message : '');
+  return action.plus(new PlatformText('失败' + (code !== 0 ? '（' + code + '）' : '') + (message ? '：' + message : ''),
+    ' failed' + (code !== 0 ? ' (' + code + ')' : '') + (message ? ': ' + message : '')));
 }
 
 class DesktopPlatformServiceImpl {
@@ -91,7 +106,7 @@ class DesktopPlatformServiceImpl {
   private statusBarState: DesktopPlatformState = 'unknown';
   private statusBarRegistered: boolean = false;
   private statusBarBusy: boolean = false;
-  private statusBarMessage: string = '';
+  private statusBarMessage: PlatformText = NO_TEXT;
   private statusBarRequested: boolean = false;
   private statusBarTaskId: number = 0;
   private whiteIcon: image.PixelMap | null = null;
@@ -99,7 +114,7 @@ class DesktopPlatformServiceImpl {
 
   private hotkeyState: DesktopPlatformState = 'unknown';
   private hotkeyBusy: boolean = false;
-  private hotkeyMessage: string = '';
+  private hotkeyMessage: PlatformText = NO_TEXT;
   private hotkeyUsable: boolean = false;
   private hotkeyRequested: boolean = false;
   private hotkeyEpoch: number = 0;
@@ -122,7 +137,7 @@ class DesktopPlatformServiceImpl {
   private autoStartupSupported: boolean = false;
   private autoStartupEnabled: boolean = false;
   private autoStartupQueried: boolean = false;
-  private autoStartupMessage: string = '';
+  private autoStartupMessage: PlatformText = NO_TEXT;
 
   private is2in1Device(): boolean {
     try { return deviceInfo.deviceType === '2in1'; } catch (_) { return false; }
@@ -142,6 +157,8 @@ class DesktopPlatformServiceImpl {
     return count;
   }
 
+  private localized(text: PlatformText): string { return this.language === 'en' ? text.en : text.zh; }
+
   state(): DesktopPlatformSnapshot {
     return {
       is2in1: this.is2in1Device(),
@@ -151,12 +168,12 @@ class DesktopPlatformServiceImpl {
       statusBarState: this.statusBarState,
       statusBarRegistered: this.statusBarRegistered,
       statusBarBusy: this.statusBarBusy,
-      statusBarMessage: this.statusBarMessage,
+      statusBarMessage: this.localized(this.statusBarMessage),
       hotkeyRequested: this.hotkeyRequested,
       hotkeyState: this.hotkeyState,
       hotkeyBusy: this.hotkeyBusy,
       hotkeyActiveCount: this.activeHotkeyCount(),
-      hotkeyMessage: this.hotkeyMessage,
+      hotkeyMessage: this.localized(this.hotkeyMessage),
       lastHotkeyAction: this.lastHotkeyAction,
       lastHotkeyAt: this.lastHotkeyAt,
       autoStartupState: this.autoStartupState,
@@ -164,7 +181,7 @@ class DesktopPlatformServiceImpl {
       autoStartupSupported: this.autoStartupSupported,
       autoStartupEnabled: this.autoStartupEnabled,
       autoStartupQueried: this.autoStartupQueried,
-      autoStartupMessage: this.autoStartupMessage
+      autoStartupMessage: this.localized(this.autoStartupMessage)
     };
   }
 
@@ -203,11 +220,11 @@ class DesktopPlatformServiceImpl {
     this.statusBarState = 'unknown';
     this.statusBarRegistered = false;
     this.statusBarBusy = false;
-    this.statusBarMessage = '';
+    this.statusBarMessage = NO_TEXT;
     this.statusBarRequested = false;
     this.hotkeyState = 'unknown';
     this.hotkeyBusy = false;
-    this.hotkeyMessage = '';
+    this.hotkeyMessage = NO_TEXT;
     this.hotkeyUsable = false;
     this.hotkeyRequested = false;
     this.lastHotkeyAction = '';
@@ -218,7 +235,7 @@ class DesktopPlatformServiceImpl {
     this.autoStartupSupported = false;
     this.autoStartupEnabled = false;
     this.autoStartupQueried = false;
-    this.autoStartupMessage = '';
+    this.autoStartupMessage = NO_TEXT;
   }
 
   /**
@@ -270,7 +287,7 @@ class DesktopPlatformServiceImpl {
       if (supported && this.statusBarRequested) {
         await this.registerStatusBarInternal(false);
       } else if (supported) {
-        this.statusBarMessage = this.flagsLoaded ? '用户已关闭状态栏图标；可随时重新注册' : '无法读取桌面偏好，已暂停自动注册；可手动重试';
+        this.statusBarMessage = this.flagsLoaded ? new PlatformText('用户已关闭状态栏图标；可随时重新注册', 'The status bar icon was turned off by you; it can be added again at any time.') : new PlatformText('无法读取桌面偏好，已暂停自动注册；可手动重试', 'Desktop preferences could not be read, so automatic registration is paused. You can retry manually.');
         this.emit();
       }
       if (!this.windowValid(session, epoch)) return;
@@ -281,14 +298,14 @@ class DesktopPlatformServiceImpl {
       } else if (!this.flagsLoaded) {
         this.hotkeyState = 'error';
         this.hotkeyUsable = false;
-        this.hotkeyMessage = '无法读取桌面偏好，已暂停自动启用全局热键；可手动重试';
+        this.hotkeyMessage = new PlatformText('无法读取桌面偏好，已暂停自动启用全局热键；可手动重试', 'Desktop preferences could not be read, so global shortcuts were not enabled automatically. You can retry manually.');
         this.emit();
       } else {
-        this.setClosedHotkeyState('已按保存的设置关闭全局快捷键');
+        this.setClosedHotkeyState(new PlatformText('已按保存的设置关闭全局快捷键', 'Global shortcuts are off, as saved in your settings.'));
       }
     } catch (error) {
       if (this.windowValid(session, epoch)) {
-        this.statusBarMessage = describeError('桌面平台能力初始化', error as Object);
+        this.statusBarMessage = describeError(new PlatformText('桌面平台能力初始化', 'Initializing desktop features'), error as Object);
         this.emit();
       }
     } finally {
@@ -296,14 +313,14 @@ class DesktopPlatformServiceImpl {
     }
   }
 
-  private setClosedHotkeyState(message: string): void {
+  private setClosedHotkeyState(message: PlatformText): void {
     this.hotkeyUsable = false;
     if (!this.is2in1Device()) {
       this.hotkeyState = 'unavailable';
-      this.hotkeyMessage = '全局热键增强仅适用于 2in1 设备';
+      this.hotkeyMessage = new PlatformText('全局热键增强仅适用于 2in1 设备', 'Global shortcuts are only available on 2-in-1 devices.');
     } else if (!this.apiAtLeast(14)) {
       this.hotkeyState = 'unavailable';
-      this.hotkeyMessage = '全局热键订阅需要 API 14 或更高版本';
+      this.hotkeyMessage = new PlatformText('全局热键订阅需要 API 14 或更高版本', 'Global shortcuts require API 14 or later.');
     } else {
       this.hotkeyState = 'disabled';
       this.hotkeyMessage = message;
@@ -315,13 +332,13 @@ class DesktopPlatformServiceImpl {
     if (!this.windowValid(session, epoch)) return false;
     if (!this.is2in1Device()) {
       this.statusBarState = 'unavailable';
-      this.statusBarMessage = '状态栏扩展仅适用于 2in1 设备';
+      this.statusBarMessage = new PlatformText('状态栏扩展仅适用于 2in1 设备', 'The status bar extension is only available on 2-in-1 devices.');
       this.emit();
       return false;
     }
     if (!this.usesApi26()) {
       this.statusBarState = 'unavailable';
-      this.statusBarMessage = '状态栏能力探测需要 API 26（HarmonyOS 7）';
+      this.statusBarMessage = new PlatformText('状态栏能力探测需要 API 26（HarmonyOS 7）', 'Status bar detection requires API 26 (HarmonyOS 7).');
       this.emit();
       return false;
     }
@@ -333,16 +350,16 @@ class DesktopPlatformServiceImpl {
       if (!this.windowValid(session, epoch)) return false;
       if (!supported) {
         this.statusBarState = 'unavailable';
-        this.statusBarMessage = '系统报告当前设备不支持状态栏接入';
+        this.statusBarMessage = new PlatformText('系统报告当前设备不支持状态栏接入', 'The system reports that this device does not support status bar icons.');
         return false;
       }
       this.statusBarState = 'available';
-      this.statusBarMessage = '系统状态栏能力可用';
+      this.statusBarMessage = new PlatformText('系统状态栏能力可用', 'The system status bar is available.');
       return true;
     } catch (error) {
       if (!this.windowValid(session, epoch)) return false;
       this.statusBarState = 'error';
-      this.statusBarMessage = describeError('检测状态栏能力', error as Object);
+      this.statusBarMessage = describeError(new PlatformText('检测状态栏能力', 'Checking status bar support'), error as Object);
       return false;
     }
   }
@@ -409,7 +426,7 @@ class DesktopPlatformServiceImpl {
     };
   }
 
-  private persistWarning(): string { return '（启用偏好未保存，重启后可能恢复默认）'; }
+  private persistWarning(): PlatformText { return new PlatformText('（启用偏好未保存，重启后可能恢复默认）', ' (Your choice to enable this was not saved and may reset after a restart.)'); }
 
   private async saveChoice(key: PlatformFlagKey, value: boolean): Promise<boolean> {
     const saved: boolean = await saveDesktopPlatformFlag(this.context, key, value);
@@ -429,7 +446,7 @@ class DesktopPlatformServiceImpl {
     if (this.disposed || context === null) {
       if (this.disposed) return;
       this.statusBarState = 'error';
-      this.statusBarMessage = '主窗口上下文不可用，无法注册状态栏';
+      this.statusBarMessage = new PlatformText('主窗口上下文不可用，无法注册状态栏', 'The main window is unavailable, so the status bar icon cannot be added.');
       this.emit();
       return;
     }
@@ -439,7 +456,7 @@ class DesktopPlatformServiceImpl {
     const taskId = ++this.statusBarTaskId;
     const valid = (): boolean => this.windowValid(session, epoch) && taskId === this.statusBarTaskId;
     this.statusBarBusy = true;
-    this.statusBarMessage = '正在注册状态栏图标…';
+    this.statusBarMessage = new PlatformText('正在注册状态栏图标…', 'Adding the status bar icon…');
     this.emit();
     try {
       if (this.statusBarState !== 'available') {
@@ -448,8 +465,8 @@ class DesktopPlatformServiceImpl {
       }
       if (this.statusBarRegistered) {
         this.statusBarState = 'available';
-        this.statusBarMessage = '状态栏图标已注册';
-        if (explicit) { const saved: boolean = await this.saveChoice(STATUS_BAR_REQUESTED_KEY, true); this.flagsLoaded = this.flagsLoaded || saved; if (!saved) this.statusBarMessage += this.persistWarning(); }
+        this.statusBarMessage = new PlatformText('状态栏图标已注册', 'The status bar icon is registered.');
+        if (explicit) { const saved: boolean = await this.saveChoice(STATUS_BAR_REQUESTED_KEY, true); this.flagsLoaded = this.flagsLoaded || saved; if (!saved) this.statusBarMessage = this.statusBarMessage.plus(this.persistWarning()); }
         return;
       }
       await this.loadStatusBarIcons(context);
@@ -459,17 +476,17 @@ class DesktopPlatformServiceImpl {
       else { throw new Error('STATUS_BAR_CAPABILITY_UNAVAILABLE'); }
       this.statusBarRegistered = true;
       this.statusBarState = 'available';
-      this.statusBarMessage = '状态栏图标已注册：左键打开快捷面板，右键可显示 ClashH';
+      this.statusBarMessage = new PlatformText('状态栏图标已注册：左键打开快捷面板，右键可显示 ClashH', 'The status bar icon is registered. Left-click opens the quick panel; right-click can show ClashH.');
       if (explicit) {
         const saved: boolean = await this.saveChoice(STATUS_BAR_REQUESTED_KEY, true);
         this.flagsLoaded = this.flagsLoaded || saved;
-        if (!saved) this.statusBarMessage += this.persistWarning();
+        if (!saved) this.statusBarMessage = this.statusBarMessage.plus(this.persistWarning());
       }
     } catch (error) {
       if (!valid()) return;
       this.statusBarRegistered = false;
       this.statusBarState = 'error';
-      this.statusBarMessage = describeError('注册状态栏图标', error as Object);
+      this.statusBarMessage = describeError(new PlatformText('注册状态栏图标', 'Adding the status bar icon'), error as Object);
     } finally {
       if (valid()) { this.statusBarBusy = false; this.emit(); }
     }
@@ -496,7 +513,7 @@ class DesktopPlatformServiceImpl {
       if (!this.statusBarRegistered) {
         if (explicit) this.statusBarRequested = false;
         removed = true;
-        this.statusBarMessage = explicit ? '状态栏图标当前未注册，已保存关闭选择' : '主窗口已销毁，无需清理状态栏图标';
+        this.statusBarMessage = explicit ? new PlatformText('状态栏图标当前未注册，已保存关闭选择', 'The status bar icon is not registered; your choice to keep it off was saved.') : new PlatformText('主窗口已销毁，无需清理状态栏图标', 'The main window was closed; there was no status bar icon to remove.');
       } else {
         if (canIUse('SystemCapability.PCService.StatusBarManager')) { statusBarManager.removeFromStatusBar(context); }
         else { throw new Error('STATUS_BAR_CAPABILITY_UNAVAILABLE'); }
@@ -505,17 +522,17 @@ class DesktopPlatformServiceImpl {
         if (explicit) this.statusBarRequested = false;
         removed = true;
         this.statusBarState = 'available';
-        this.statusBarMessage = explicit ? '已从系统状态栏移除' : '状态栏图标已清理';
+        this.statusBarMessage = explicit ? new PlatformText('已从系统状态栏移除', 'Removed from the system status bar.') : new PlatformText('状态栏图标已清理', 'The status bar icon was removed.');
       }
       if (explicit) {
         const saved: boolean = await this.saveChoice(STATUS_BAR_REQUESTED_KEY, false);
         this.flagsLoaded = this.flagsLoaded || saved;
-        if (!saved) this.statusBarMessage += '（停用偏好未保存，重启后可能重新注册）';
+        if (!saved) this.statusBarMessage = this.statusBarMessage.plus(new PlatformText('（停用偏好未保存，重启后可能重新注册）', ' (Your choice to turn this off was not saved; the icon may return after a restart.)'));
       }
     } catch (error) {
       if (!ownWindow()) return false;
       this.statusBarState = 'error';
-      this.statusBarMessage = describeError('移除状态栏图标', error as Object);
+      this.statusBarMessage = describeError(new PlatformText('移除状态栏图标', 'Removing the status bar icon'), error as Object);
       removed = false;
     } finally {
       if (ownWindow()) { this.statusBarBusy = false; this.emit(); }
@@ -533,7 +550,7 @@ class DesktopPlatformServiceImpl {
     const supported = await this.probeStatusBar(session, epoch, context);
     if (!this.windowValid(session, epoch)) return;
     if (supported && !this.statusBarRegistered) {
-      this.statusBarMessage = this.statusBarRequested ? '系统状态栏能力可用；图标当前未注册' : '系统状态栏能力可用；图标已关闭，可随时重新注册';
+      this.statusBarMessage = this.statusBarRequested ? new PlatformText('系统状态栏能力可用；图标当前未注册', 'The system status bar is available; the icon is not registered.') : new PlatformText('系统状态栏能力可用；图标已关闭，可随时重新注册', 'The system status bar is available; the icon is off and can be added again at any time.');
     }
     await this.refreshAutoStartup();
     if (this.windowValid(session, epoch)) this.emit();
@@ -553,7 +570,7 @@ class DesktopPlatformServiceImpl {
 
   /**
    * DesktopShell 在语言保存后（setLanguage/resetAllPrefs，以及首次加载后）调用。传入 'zh'/'en'/'auto'；
-   * 未传 systemLanguage 时读取 AppStorage 系统语言。只更新桌面扩展的菜单与镜像，绝不写手机语言。
+   * 未传 systemLanguage 时读取 AppStorage 系统语言。更新桌面提示、共用文案、扩展菜单与镜像，绝不写手机语言。
    */
   syncAppLanguage(savedLanguage: string, systemLanguage?: string): Promise<void> {
     const stored: string | undefined = AppStorage.get<string>('ClashH.desktop.systemLanguage');
@@ -561,7 +578,10 @@ class DesktopPlatformServiceImpl {
     const effective: EffectiveLanguage = resolveEffectiveLanguage(savedLanguage, system);
     const version = ++this.languageVersion;
     const mirrorContext = this.context;
+    const changed: boolean = this.language !== effective;
     this.language = effective;
+    if (mirrorContext !== null) bindTextLanguage(mirrorContext, effective);
+    if (changed) this.emit();
     void this.updateMenuIfRegistered();
     this.languageMirrorQueue = this.languageMirrorQueue.then(async (): Promise<void> => {
       if (version !== this.languageVersion) return;
@@ -584,19 +604,19 @@ class DesktopPlatformServiceImpl {
     const taskId = ++this.hotkeyTaskId;
     const valid = (): boolean => this.sessionValid(session) && !this.suspended && epoch === this.hotkeyEpoch && taskId === this.hotkeyTaskId && this.hotkeyRequested;
     this.hotkeyBusy = true;
-    this.hotkeyMessage = '正在启用全局热键…';
+    this.hotkeyMessage = new PlatformText('正在启用全局热键…', 'Enabling global shortcuts…');
     this.emit();
     let unsupported = false;
-    const failures: string[] = [];
+    const failures: PlatformText[] = [];
     try {
-      if (!this.is2in1Device()) { this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = '全局热键增强仅启用 2in1 设备'; return; }
-      if (!this.apiAtLeast(14)) { this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = '全局热键订阅需要 API 14 或更高版本'; return; }
+      if (!this.is2in1Device()) { this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = new PlatformText('全局热键增强仅适用于 2in1 设备', 'Global shortcuts are only available on 2-in-1 devices.'); return; }
+      if (!this.apiAtLeast(14)) { this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = new PlatformText('全局热键订阅需要 API 14 或更高版本', 'Global shortcuts require API 14 or later.'); return; }
       if (this.activeHotkeyCount() === this.hotkeyBindings.length) {
-        this.hotkeyState = 'available'; this.hotkeyUsable = true; this.hotkeyMessage = '全部全局热键已启用';
+        this.hotkeyState = 'available'; this.hotkeyUsable = true; this.hotkeyMessage = new PlatformText('全部全局热键已启用', 'All global shortcuts are enabled.');
         if (explicit) {
           const saved: boolean = await this.saveChoice(HOTKEY_REQUESTED_KEY, true);
           this.flagsLoaded = this.flagsLoaded || saved;
-          if (!saved) this.hotkeyMessage += this.persistWarning();
+          if (!saved) this.hotkeyMessage = this.hotkeyMessage.plus(this.persistWarning());
         }
         return;
       }
@@ -609,7 +629,7 @@ class DesktopPlatformServiceImpl {
         if (binding.active) continue;
         let systemReserved = false;
         for (const systemHotkey of reserved) { if (this.sameCombination(binding.options, systemHotkey)) { systemReserved = true; break; } }
-        if (systemReserved) { failures.push(this.shortcutText(binding) + ' 已被系统占用'); continue; }
+        if (systemReserved) { failures.push(new PlatformText(this.shortcutText(binding) + ' 已被系统占用', this.shortcutText(binding) + ' is reserved by the system')); continue; }
         const callback = (_event: inputConsumer.HotkeyOptions): void => { if (binding.callback === callback) this.handleHotkey(binding); };
         try {
           inputConsumer.on('hotkeyChange', binding.options, callback);
@@ -618,10 +638,10 @@ class DesktopPlatformServiceImpl {
           this.hotkeyUsable = true;
         } catch (error) {
           const code = errorCodeOf(error as Object);
-          if (code === 801) { unsupported = true; this.hotkeyUsable = false; failures.push(this.shortcutText(binding) + ' 当前系统不支持'); }
-          else if (code === 4200002) { failures.push(this.shortcutText(binding) + ' 已被系统占用'); }
-          else if (code === 4200003) { failures.push(this.shortcutText(binding) + ' 已被其他应用订阅'); }
-          else { failures.push(describeError('订阅 ' + this.shortcutText(binding), error as Object)); }
+          if (code === 801) { unsupported = true; this.hotkeyUsable = false; failures.push(new PlatformText(this.shortcutText(binding) + ' 当前系统不支持', this.shortcutText(binding) + ' is not supported by this system')); }
+          else if (code === 4200002) { failures.push(new PlatformText(this.shortcutText(binding) + ' 已被系统占用', this.shortcutText(binding) + ' is reserved by the system')); }
+          else if (code === 4200003) { failures.push(new PlatformText(this.shortcutText(binding) + ' 已被其他应用订阅', this.shortcutText(binding) + ' is already used by another app')); }
+          else { failures.push(describeError(new PlatformText('订阅 ' + this.shortcutText(binding), 'Registering ' + this.shortcutText(binding)), error as Object)); }
         }
       }
       if (!valid()) return;
@@ -629,19 +649,19 @@ class DesktopPlatformServiceImpl {
       if (active > 0) {
         this.hotkeyState = 'available';
         this.hotkeyUsable = true;
-        this.hotkeyMessage = active === this.hotkeyBindings.length ? '全部全局热键已启用' : '已启用 ' + active + '/' + this.hotkeyBindings.length + ' 项；' + failures.join('；');
+        this.hotkeyMessage = active === this.hotkeyBindings.length ? new PlatformText('全部全局热键已启用', 'All global shortcuts are enabled.') : new PlatformText('已启用 ' + active + '/' + this.hotkeyBindings.length + ' 项；', active + '/' + this.hotkeyBindings.length + ' enabled; ').plus(PlatformText.join(failures));
         if (explicit) {
           const saved: boolean = await this.saveChoice(HOTKEY_REQUESTED_KEY, true);
           this.flagsLoaded = this.flagsLoaded || saved;
-          if (!saved) this.hotkeyMessage += this.persistWarning();
+          if (!saved) this.hotkeyMessage = this.hotkeyMessage.plus(this.persistWarning());
         }
       } else if (unsupported) {
-        this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = '当前设备不支持全局热键订阅';
+        this.hotkeyState = 'unavailable'; this.hotkeyUsable = false; this.hotkeyMessage = new PlatformText('当前设备不支持全局热键订阅', 'This device does not support global shortcuts.');
       } else {
-        this.hotkeyState = 'error'; this.hotkeyUsable = false; this.hotkeyMessage = failures.length > 0 ? failures.join('；') : '未启用任何全局热键';
+        this.hotkeyState = 'error'; this.hotkeyUsable = false; this.hotkeyMessage = failures.length > 0 ? PlatformText.join(failures) : new PlatformText('未启用任何全局热键', 'No global shortcuts were enabled.');
       }
     } catch (error) {
-      if (valid()) { this.hotkeyState = 'error'; this.hotkeyUsable = false; this.hotkeyMessage = describeError('启用全局热键', error as Object); }
+      if (valid()) { this.hotkeyState = 'error'; this.hotkeyUsable = false; this.hotkeyMessage = describeError(new PlatformText('启用全局热键', 'Enabling global shortcuts'), error as Object); }
     } finally {
       if (this.sessionValid(session) && !this.suspended && epoch === this.hotkeyEpoch && taskId === this.hotkeyTaskId) { this.hotkeyBusy = false; this.emit(); }
     }
@@ -676,8 +696,8 @@ class DesktopPlatformServiceImpl {
 
   setWindowRevealHandler(handler: (() => void) | null): void { this.revealHandler = handler; }
 
-  private releaseAllHotkeys(): string[] {
-    const failures: string[] = [];
+  private releaseAllHotkeys(): PlatformText[] {
+    const failures: PlatformText[] = [];
     for (const binding of this.hotkeyBindings) {
       if (!binding.active) continue;
       try {
@@ -685,7 +705,7 @@ class DesktopPlatformServiceImpl {
         inputConsumer.off('hotkeyChange', binding.options, binding.callback);
         binding.active = false;
         binding.callback = null;
-      } catch (error) { failures.push(describeError('注销 ' + this.shortcutText(binding), error as Object)); }
+      } catch (error) { failures.push(describeError(new PlatformText('注销 ' + this.shortcutText(binding), 'Releasing ' + this.shortcutText(binding)), error as Object)); }
     }
     return failures;
   }
@@ -701,7 +721,7 @@ class DesktopPlatformServiceImpl {
     if (failures.length > 0) {
       this.hotkeyState = 'error';
       this.hotkeyUsable = this.activeHotkeyCount() > 0;
-      this.hotkeyMessage = failures.join('；');
+      this.hotkeyMessage = PlatformText.join(failures);
       if (session === this.sessionId) { this.hotkeyBusy = false; this.emit(); }
       return;
     }
@@ -709,13 +729,13 @@ class DesktopPlatformServiceImpl {
     this.hotkeyUsable = false;
     if (!this.is2in1Device() || !this.apiAtLeast(14) || this.hotkeyState === 'unavailable') {
       this.hotkeyState = 'unavailable';
-      this.hotkeyMessage = '全局热键已停用';
+      this.hotkeyMessage = new PlatformText('全局热键已停用', 'Global shortcuts are disabled.');
     } else {
       this.hotkeyState = 'disabled';
-      this.hotkeyMessage = '全局热键已停用';
+      this.hotkeyMessage = new PlatformText('全局热键已停用', 'Global shortcuts are disabled.');
       const saved: boolean = await this.saveChoice(HOTKEY_REQUESTED_KEY, false);
       this.flagsLoaded = this.flagsLoaded || saved;
-      if (!saved) this.hotkeyMessage += '（停用偏好未保存，重启后可能恢复启用）';
+      if (!saved) this.hotkeyMessage = this.hotkeyMessage.plus(new PlatformText('（停用偏好未保存，重启后可能恢复启用）', ' (Your choice to turn this off was not saved; shortcuts may return after a restart.)'));
     }
     if (this.sessionValid(session) && taskId === this.hotkeyTaskId) { this.hotkeyBusy = false; this.emit(); }
   }
@@ -738,17 +758,17 @@ class DesktopPlatformServiceImpl {
     if (failures.length > 0) {
       this.hotkeyUsable = this.activeHotkeyCount() > 0;
       this.hotkeyState = 'error';
-      this.hotkeyMessage = failures.join('；');
+      this.hotkeyMessage = PlatformText.join(failures);
     } else if (this.hotkeyState !== 'unavailable') {
       this.hotkeyUsable = false;
       this.hotkeyState = 'disabled';
-      this.hotkeyMessage = '主窗口已销毁，全局热键已释放';
+      this.hotkeyMessage = new PlatformText('主窗口已销毁，全局热键已释放', 'The main window was closed and global shortcuts were released.');
     }
     this.emit();
     if (this.statusBarRegistered) {
       const removed: boolean = await this.removeStatusBarInternal(false);
       if (removed && !this.disposed && session === this.sessionId && epoch === this.windowEpoch && this.suspended) {
-        this.statusBarMessage = '主窗口已销毁，状态栏图标已清理';
+        this.statusBarMessage = new PlatformText('主窗口已销毁，状态栏图标已清理', 'The main window was closed and the status bar icon was removed.');
         this.emit();
       }
     }
@@ -760,11 +780,11 @@ class DesktopPlatformServiceImpl {
     const session = this.sessionId;
     const epoch = this.windowEpoch;
     const valid = (): boolean => this.windowValid(session, epoch);
-    if (!this.is2in1Device()) { this.autoStartupState = 'unavailable'; this.autoStartupMessage = '开机自启查询仅适用于 2in1 设备'; this.emit(); return; }
-    if (!this.usesApi26()) { this.autoStartupState = 'unavailable'; this.autoStartupMessage = '开机自启查询需要 API 26（HarmonyOS 7）'; this.emit(); return; }
+    if (!this.is2in1Device()) { this.autoStartupState = 'unavailable'; this.autoStartupMessage = new PlatformText('开机自启查询仅适用于 2in1 设备', 'Startup status is only available on 2-in-1 devices.'); this.emit(); return; }
+    if (!this.usesApi26()) { this.autoStartupState = 'unavailable'; this.autoStartupMessage = new PlatformText('开机自启查询需要 API 26（HarmonyOS 7）', 'Startup status requires API 26 (HarmonyOS 7).'); this.emit(); return; }
     const taskId = ++this.autoStartupTaskId;
     this.autoStartupBusy = true;
-    this.autoStartupMessage = '正在查询系统开机自启记录…';
+    this.autoStartupMessage = new PlatformText('正在查询系统开机自启记录…', 'Checking the system startup record…');
     this.emit();
     try {
       const supported = autoStartupManager.isAutoStartupSupported();
@@ -772,17 +792,17 @@ class DesktopPlatformServiceImpl {
       this.autoStartupSupported = supported;
       if (!supported) {
         this.autoStartupState = 'unavailable'; this.autoStartupEnabled = false; this.autoStartupQueried = false;
-        this.autoStartupMessage = '系统报告当前设备不支持开机自启查询';
+        this.autoStartupMessage = new PlatformText('系统报告当前设备不支持开机自启查询', 'The system reports that this device does not support startup status queries.');
         return;
       }
       const enabled = await autoStartupManager.getAutoStartupStatusForSelf();
       if (!valid() || taskId !== this.autoStartupTaskId) return;
       this.autoStartupEnabled = enabled; this.autoStartupQueried = true; this.autoStartupState = 'available';
-      this.autoStartupMessage = enabled ? '系统记录：ClashH 已开启开机自启' : '系统记录：ClashH 未开启开机自启';
+      this.autoStartupMessage = enabled ? new PlatformText('系统记录：ClashH 已开启开机自启', 'System record: ClashH is set to start automatically.') : new PlatformText('系统记录：ClashH 未开启开机自启', 'System record: ClashH is not set to start automatically.');
     } catch (error) {
       if (!valid() || taskId !== this.autoStartupTaskId) return;
       this.autoStartupQueried = false; this.autoStartupState = 'error';
-      this.autoStartupMessage = describeError('查询开机自启状态', error as Object);
+      this.autoStartupMessage = describeError(new PlatformText('查询开机自启状态', 'Checking startup status'), error as Object);
     } finally {
       if (valid() && taskId === this.autoStartupTaskId) { this.autoStartupBusy = false; this.emit(); }
     }

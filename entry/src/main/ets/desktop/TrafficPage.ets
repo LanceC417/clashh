@@ -20,7 +20,7 @@ import {
   trafficRangeTotals,
   trafficNodesForProfile
 } from './DesktopTrafficLedger';
-import { DesktopPalette, L, errorText, formatBytes, formatDateTime, formatTime, palette } from './DesktopKit';
+import { DesktopPalette, L, displayError, errorText, formatBytes, formatDateTime, formatTime, palette } from './DesktopKit';
 
 interface RangeBounds {
   from: number;
@@ -276,7 +276,7 @@ export struct TrafficPage {
         this.actionMessage = L(this.lang, '当前未在采样；历史账本仍可查看。连接 ClashH 后会自动继续记录。', 'Sampling is paused; recorded history remains available and resumes after ClashH connects.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '刷新失败：', 'Refresh failed: ') + errorText(e);
+      this.actionError = L(this.lang, '刷新失败：', 'Refresh failed: ') + displayError(e, this.lang);
     } finally {
       this.refreshing = false;
     }
@@ -299,7 +299,7 @@ export struct TrafficPage {
       this.importing = false;
       this.confirmImport(uris[0]);
     } catch (e) {
-      this.actionError = L(this.lang, '无法打开文件选择器：', 'Unable to open the file picker: ') + errorText(e);
+      this.actionError = L(this.lang, '无法打开文件选择器：', 'Unable to open the file picker: ') + displayError(e, this.lang);
     } finally {
       this.importing = false;
     }
@@ -354,7 +354,7 @@ export struct TrafficPage {
     if (raw === 'TRAFFIC_IMPORT_TOO_LARGE') return L(this.lang, '所选账本文件超过 8 MB 上限，未读取也未导入。', 'The selected ledger exceeds the 8 MB limit; it was not read or imported.') + ' (' + raw + ')';
     if (raw.startsWith('TRAFFIC_DB_')) return L(this.lang, '本地账本数据库未能提交导入，事务已回滚，原有记录保留。', 'The local ledger database could not commit the import; the transaction rolled back and existing records were kept.') + ' (' + raw + ')';
     if (raw === 'TRAFFIC_LEDGER_NOT_LOADED' || raw === 'TRAFFIC_LEDGER_BUSY') return L(this.lang, '本地账本当前未就绪或正在执行其它操作，请稍后重试。', 'The local ledger is not ready or is busy with another operation; try again shortly.') + ' (' + raw + ')';
-    return raw;
+    return displayError(error, this.lang);
   }
 
   private async exportLedger(): Promise<void> {
@@ -483,7 +483,7 @@ export struct TrafficPage {
       return L(this.lang, '本地账本数据库未完成该操作，事务已回滚，原有记录保留。', 'The local ledger database did not complete the operation; the transaction rolled back and existing records were kept.') + ' (' + raw + ')';
     }
     if (raw === 'TRAFFIC_LEDGER_NOT_LOADED' || raw === 'TRAFFIC_LEDGER_BUSY') return L(this.lang, '账本未就绪或正忙，请稍后重试，未改动已有记录。', 'The ledger is not ready or is busy; try again shortly. Existing records were not changed.') + ' (' + raw + ')';
-    return raw.length > 0 ? raw : L(this.lang, '未返回具体错误。', 'No specific error was returned.');
+    return raw.length > 0 ? displayError(error, this.lang) : L(this.lang, '未返回具体错误。', 'No specific error was returned.');
   }
 
   private legacyNoticeText(): string {

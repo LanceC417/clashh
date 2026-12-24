@@ -7,7 +7,7 @@ import {
   modeLabel,
   formatBytes,
   formatTime,
-  errorText
+  displayError
 } from './DesktopKit';
 import { desktopCore, DesktopCoreSnapshot, MULTIPLE_ACTIVE_EGRESSES } from './DesktopCoreService';
 import {
@@ -292,7 +292,7 @@ export struct ProxyPage {
       this.syncViewState();
     } catch (e) {
       if (epoch === this.refreshEpoch) {
-        this.refreshError = errorText(e);
+        this.refreshError = displayError(e, this.lang);
         this.syncViewState();
       }
     } finally {
@@ -371,7 +371,7 @@ export struct ProxyPage {
         this.providerLoaded = false;
         this.providerProfileKey = '';
         this.providerUpdatedAt = 0;
-        this.providerError = errorText(e);
+        this.providerError = displayError(e, this.lang);
       }
     } finally {
       if (epoch === this.providerEpoch) {
@@ -522,7 +522,7 @@ export struct ProxyPage {
       }
     } catch (e) {
       if (!this.disposed) {
-        this.actionError = L(this.lang, '更新资源失败：', 'Could not update resource: ') + errorText(e);
+        this.actionError = L(this.lang, '更新资源失败：', 'Could not update resource: ') + displayError(e, this.lang);
         this.syncViewState();
       }
     } finally {
@@ -790,7 +790,7 @@ export struct ProxyPage {
         '已切换：' + groupName + ' → ' + nodeName,
         'Switched: ' + groupName + ' → ' + nodeName);
     } catch (e) {
-      this.actionError = L(this.lang, '切换节点失败：', 'Could not switch node: ') + errorText(e);
+      this.actionError = L(this.lang, '切换节点失败：', 'Could not switch node: ') + displayError(e, this.lang);
       this.syncViewState();
     } finally {
       if (this.pendingSelectGroup === groupName && this.pendingSelectNode === nodeName) {
@@ -830,7 +830,7 @@ export struct ProxyPage {
           delay === -1 ? nodeName + ' timed out.' : nodeName + ' probe request failed.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '节点测速失败：', 'Node test failed: ') + errorText(e);
+      this.actionError = L(this.lang, '节点测速失败：', 'Node test failed: ') + displayError(e, this.lang);
       this.syncViewState();
     } finally {
       if (this.pendingTestNode === nodeName) this.pendingTestNode = '';
@@ -893,7 +893,7 @@ export struct ProxyPage {
           ' ' + unfinishedCount.toString() + ' other nodes remain unconfirmed.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '整组测速失败：', 'Group test failed: ') + errorText(e);
+      this.actionError = L(this.lang, '整组测速失败：', 'Group test failed: ') + displayError(e, this.lang);
       this.syncViewState();
     } finally {
       if (this.pendingGroupName === groupName) this.pendingGroupName = '';
@@ -961,7 +961,7 @@ export struct ProxyPage {
           'The core has not confirmed the mode change; the active mode is unchanged.');
       }
     } catch (e) {
-      this.actionError = L(this.lang, '模式切换失败：', 'Mode switch failed: ') + errorText(e);
+      this.actionError = L(this.lang, '模式切换失败：', 'Mode switch failed: ') + displayError(e, this.lang);
       this.syncViewState();
     } finally {
       if (this.modePending === target) this.modePending = '';
