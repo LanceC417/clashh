@@ -40,7 +40,7 @@ test('flush rejection leaves the gate closed and can retry', async () => {
 });
 test('entry chooses consent before mounting Index; complete policy is reused and decline has no route', () => {
   const a = read('entryability/EntryAbility.ets'), v = read('components/PrivacyPolicyView.ets');
-  assert.match(a, /loadContent\((?:this\.privacyAccepted|hasAcceptedPrivacy\(this\.context\)) \? 'pages\/Index' : 'pages\/PrivacyConsent'/);
+  assert.match(a, /loadContent\((?:this\.privacyAccepted|hasAcceptedPrivacy\(this\.context\)) \? \(this\.desktopDesignPreview \? 'pages\/DesktopShell' : 'pages\/Index'\) : 'pages\/PrivacyConsent'/);
   assert.match(read('pages/PrivacyConsent.ets'), /PrivacyPolicyView\(\{ consent: true \}\)/);
   assert.match(read('pages/PrivacyPolicy.ets'), /PrivacyPolicyView\(\{ consent: false \}\)/);
   assert.ok(v.indexOf('await acceptPrivacy(context)') < v.indexOf('if (!hasAcceptedPrivacy(context))'));

@@ -41,11 +41,13 @@ function fixture({desired=true, active=false, rejectCleanup=false}={}) {
     disconnect:()=>cleanup('disconnect')
   };
   const Session=class {async read(){return {desired,profileId:'p'}} async write(v){events.push('intent:'+v.desired)}};
-  const start = new Function('VpnControlService','isProfileRestoreInProgress','connectGate','ClashClient','hilog','TAG','isOwnVpnActive',
+  const helperStart = srv.indexOf('function safeErrorMessage(');
+  const safeErrorMessage = new Function(stripTypeScriptTypes(srv.slice(helperStart, srv.indexOf('\n}\n', helperStart) + 2))+';return safeErrorMessage;')();
+  const start = new Function('safeErrorMessage','VpnControlService','isProfileRestoreInProgress','connectGate','ClashClient','hilog','TAG','isOwnVpnActive',
     'acquireConnectionLease','releaseProfileLease','ProfileRepository','I18n','VpnSessionStore','cancelCoreRelease','ClashClientState',
     'loadRuntimeSettings','RpcMethod','backgroundKeeper','runVpnStepBeforeDeadline','vpnExtension','VPN_FAILURE_CLEANUP_MS','resetWarmUp',
     stripTypeScriptTypes('class Lifecycle {'+method+'}')+';return Lifecycle.start;')(
-      mockSvc,restore.isProfileRestoreInProgress,connectGate,{getInstance:()=>client},{info:()=>{},warn:()=>{}},'test',async()=>active,
+      safeErrorMessage,mockSvc,restore.isProfileRestoreInProgress,connectGate,{getInstance:()=>client},{info:()=>{},warn:()=>{}},'test',async()=>active,
       lease.acquireConnectionLease,lease.releaseProfileLease,function(){return repo;},i18n,Session,()=>{},
       {Connected:'connected'},async()=>({}),{SetOptionState:'SetOptionState',Load:'Load',StartClash:'StartClash'},
       {start:async()=>events.push('keeper-start'),stop:()=>cleanup('keeper-stop')},

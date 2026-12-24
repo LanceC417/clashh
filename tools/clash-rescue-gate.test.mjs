@@ -25,5 +25,9 @@ test('VPN start rejects rescue profiles before intent and TUN mutation; release 
   assert.ok(start.indexOf('presentation.rescueUids.includes') < start.indexOf('session.write'));
   assert.ok(start.indexOf('presentation.rescueUids.includes') < start.indexOf('RpcMethod.StartClash'));
   const release = s.slice(s.indexOf('static async releaseWarmCore('),s.indexOf('static async stop('));
-  assert.match(release,/const operationToken = tryAcquireProfileLease\(\);\s*if \(operationToken === 0\) \{\s*VpnControlService\.scheduleCoreRelease\(context\);\s*return;/);
+  // 桌面交接必须拿到真实布尔回执：租约忙时返回 false，不能把“已安排稍后释放”当作扩展已退出。
+  assert.match(release,/const operationToken = tryAcquireProfileLease\(\);\s*if \(operationToken === 0\) \{\s*VpnControlService\.scheduleCoreRelease\(context\);\s*return false;/);
+  assert.match(release,/static async releaseWarmCore\(context: common\.UIAbilityContext, reason: string\): Promise<boolean>/);
+  assert.match(release,/if \(released\) \{\s*resetWarmUp\(\);\s*\}/, 'only a confirmed extension stop invalidates the warm state');
+  assert.match(release,/return released;/);
 });

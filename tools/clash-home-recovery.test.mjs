@@ -5,6 +5,9 @@ import test from 'node:test';
 
 const read = file => readFileSync(new URL('../entry/src/main/ets/' + file, import.meta.url), 'utf8');
 const home = read('pages/HomePage.ets');
+const safeErrorMessageFrom = home.indexOf('function safeErrorMessage(');
+const safeErrorMessage = new Function(stripTypeScriptTypes(
+  home.slice(safeErrorMessageFrom, home.indexOf('\n}\n', safeErrorMessageFrom) + 2)) + '\nreturn safeErrorMessage;')();
 const from = home.indexOf('  async onToggleConnect(');
 const to = home.indexOf('  // 连接/断开', from);
 const method = new Function('VpnControlService',
@@ -64,9 +67,9 @@ test('temporary contention only shows a toast, genuine connection failures keep 
  const source=home.slice(home.indexOf('  private async startVpn('),home.indexOf('  private async stopVpn('));
  for(const reason of ['subscription_operation_busy','vpn_busy','load_failed']) {
   const calls=[];
-  const start=new Function('VpnControlService','I18n','refreshAllCards','isOwnVpnActive','sanitizeLogPayload',
+  const start=new Function('VpnControlService','I18n','refreshAllCards','isOwnVpnActive','sanitizeLogPayload','safeErrorMessage',
    stripTypeScriptTypes('class Fixture { '+source+' }')+';return Fixture.prototype.startVpn;')(
-    {start:async()=>{throw Error(reason)}},{t:(k,v)=>v?k+' '+v:k},()=>{},async()=>false,s=>s);
+    {start:async()=>{throw Error(reason)}},{t:(k,v)=>v?k+' '+v:k},()=>{},async()=>false,s=>s,safeErrorMessage);
   const page={vm:{confirmStopped:()=>calls.push('stopped')},updateConnecting:v=>calls.push(v),
     getUIContext:()=>({getHostContext:()=>({})}),toast:s=>calls.push(s),connectError:'old'};
   await start.call(page);

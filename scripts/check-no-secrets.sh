@@ -9,7 +9,7 @@
 # 输出只包含规则编号与相对路径。
 #
 # 用法：
-#   ./scripts/check-no-secrets.sh            # 只检查当前跟踪树
+#   ./scripts/check-no-secrets.sh            # 检查当前待提交树及未忽略的新文件
 #   ./scripts/check-no-secrets.sh --history  # 额外扫描全部提交（只输出路径/规则，不输出内容）
 #   ./scripts/check-no-secrets.sh --help
 # 退出码：0 通过（历史已知暴露不算失败）；1 发现问题；2 环境错误。
@@ -58,17 +58,25 @@ printf '== check-no-secrets ==\n'
 printf '仓库根: %s\n' "$ROOT"
 printf '说明: 只输出路径与规则编号，不读取或输出凭据值\n'
 
-# 1) 被跟踪的禁用路径
-printf '\n[1/4] 被 Git 跟踪的签名材料路径\n'
+# 1) 当前候选文件的禁用路径（包含未忽略的新文件，已删除不计）
+printf '\n[1/4] 候选开源树中的签名及内部过程材料\n'
 tracked_bad=0
 while IFS= read -r -d '' f; do
+  [[ -e "$f" || -L "$f" ]] || continue
+  case "$f" in
+    .local-docs/*|.sign/*|docs/design/*|docs/research/*|docs/verification/*|docs/guide/desktop-adaptation.md|*.log)
+      report "PRIVATE-PROCESS-PATH" "$f"
+      tracked_bad=$((tracked_bad + 1))
+      continue
+      ;;
+  esac
   if [[ "$f" == "build-profile.json5" ]] || [[ "$f" =~ $FORBIDDEN_PATH_RE ]]; then
     report "TRACKED-SECRET-PATH" "$f"
     tracked_bad=$((tracked_bad + 1))
   fi
-done < <(git ls-files -z)
+done < <(git ls-files --cached --others --exclude-standard -z)
 if [[ $tracked_bad -eq 0 ]]; then
-  info "OK" "未发现被跟踪的签名材料路径"
+  info "OK" "候选树未发现签名材料或内部过程文件"
 fi
 
 # 2) 本地存在但被忽略的签名材料（只提示，不读取内容）
@@ -111,6 +119,17 @@ if [[ -n "$password_hits" ]]; then
 else
   info "OK" "未被跟踪文本中发现签名口令赋值"
 fi
+
+# New files are invisible to git grep until staged. Check them without exposing contents.
+while IFS= read -r -d '' f; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  if grep -IqE -e "$PRIVATE_KEY_RE" -- "$f"; then
+    report "UNTRACKED-PRIVATE-KEY-BLOCK" "$f"
+  fi
+  if grep -IqE -e "$PASSWORD_RE" -- "$f"; then
+    report "UNTRACKED-SIGNING-PASSWORD" "$f"
+  fi
+done < <(git ls-files --others --exclude-standard -z)
 
 # 4) 模板与 .gitignore 保护
 printf '\n[4/4] 签名模板与 .gitignore 保护\n'

@@ -10,6 +10,9 @@ const VpnConnectGate = new Function(asScript(file('service/VpnPresence.ets')) + 
 const waitForNetworkEvidence = new Function(asScript(file('service/VpnPresence.ets')) + '\nreturn waitForNetworkEvidence;')();
 const Queue = new Function(asScript(file('service/VpnMutationQueue.ets')) + '\nreturn VpnMutationQueue;')();
 const service = file('service/VpnControlService.ets');
+const safeErrorMessageFrom = service.indexOf('function safeErrorMessage(');
+const safeErrorMessage = new Function(asScript(service.slice(
+  safeErrorMessageFrom, service.indexOf('\n}\n', safeErrorMessageFrom) + 2)) + '\nreturn safeErrorMessage;')();
 const stop = service.slice(service.indexOf('  static async stop('), service.indexOf('  private static vpnWant('));
 const stopStepSource = service.slice(service.indexOf('  private static async stopStep('),
   service.indexOf('  private static async settleNetwork('));
@@ -18,7 +21,7 @@ const I18n = { t: (name) => name };
 const bindStop = new Function('connectGate', 'VpnSessionStore', 'ClashClient', 'ClashClientState', 'RpcMethod',
   'backgroundKeeper', 'VpnControlService', 'I18n', 'vpnExtension', 'resetWarmUp', 'cancelCoreRelease',
   asScript(constants + 'class Lifecycle {' + stop + '}') + '\nreturn Lifecycle.stop;');
-const stopStep = new Function('I18n', asScript('class Lifecycle {' + stopStepSource + '}') + '\nreturn Lifecycle.stopStep;')(I18n);
+const stopStep = new Function('I18n', 'safeErrorMessage', asScript('class Lifecycle {' + stopStepSource + '}') + '\nreturn Lifecycle.stopStep;')(I18n, safeErrorMessage);
 
 const pending = () => {
   let resolve;
