@@ -113,3 +113,23 @@ GPL-3.0 要求分发编译产物时提供对应源码。若分发**公开源码�
 
 mihomo 采用 GPL-3.0，其源码与补丁随本仓库/源码包提供。ClashBox 上游为 GPL-3.0，但历史预编译 core 的对应源码及部分 UI 资源的
 授权仍需逐项确认，不能作为已满足义务的依据；待确认清单见 [NOTICE.md](../NOTICE.md)。
+
+## 桌面分支原生桥构建与验收
+
+桌面端日志环形缓冲 / Provider 更新依赖本分支新的 NAPI 接口（`drainLogs`、`updateProvider` 等）。
+旧版预编译库不能作为该分支的发布输入。Go 工具链复现基线为
+`https://github.com/star4277/ohos-go.git` 的提交
+`4cc311343032838945172eb0611f2abaf776aea0`（Go 1.24.5），
+mihomo 使用 `kernel/upstream.sh` 固定提交与补丁；NDK 使用 HarmonyOS API 26。
+先按上述初始化及构建步骤使用固定工具链，从当前检出源码构建，再执行：
+
+```sh
+python3 scripts/check-desktop-native-artifact.py --record
+python3 scripts/check-desktop-native-artifact.py
+```
+
+校验脚本记录当前本地动态库 SHA-256 与经过审核固定的内核编译输入指纹（按内容校验，不依赖内部开发分支历史）；
+缺少产物、指纹不匹配、缺少关键桥方法注册字符串时均失败。
+这不是完整 ABI 检验，不替代原生桥回归与目标设备测试。`--record` 仅限确认由当前源代码构建后使用。
+侧车 manifest 与库均在被忽略的 `proxy_core/libs/`，其他开发机必须重新构建。
+最终 HAP 内的 strip 产物按 BuildID/Go 构建元数据核验，不要求和未 strip 库哈希相同。

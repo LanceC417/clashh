@@ -91,7 +91,7 @@ export function appAttributionUnavailableReason(): string {
 export interface FlowSample {
   /** 连接唯一标识（对应内核 Tracker UUID，重连会更换） */
   id: string;
-  /** 代理链，如 ['DIRECT'] 或 ['Selector', 'hk-01'] */
+  /** 代理链，叶子节点在先，如 ['DIRECT'] 或 ['hk-01', 'Selector'] */
   chains: string[];
   /** 匹配到的规则类型字面值，如 DomainSuffix/GeoIP/Match；空为未知 */
   rule: string;
@@ -127,12 +127,12 @@ export interface TrafficBreakdown {
   totalFlows: number;
 }
 
-/** 取实际出口：链尾元素；空链返回 Unknown（不猜 DIRECT）。 */
+/** 取实际出口：mihomo Chain.Last() 对应数组首项（叶子在先、策略组在后）；空链返回 Unknown（不猜 DIRECT）。 */
 export function trafficEgressOf(chains: string[]): string {
   if (!chains || chains.length === 0) {
     return TRAFFIC_UNKNOWN_EGRESS;
   }
-  const last: string = chains[chains.length - 1];
+  const last: string = chains[0];
   if (!last) {
     return TRAFFIC_UNKNOWN_EGRESS;
   }

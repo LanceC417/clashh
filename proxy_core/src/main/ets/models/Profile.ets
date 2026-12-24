@@ -54,4 +54,8 @@ export interface Profile {
   updateCommitId?: string;
   /** 每个可选代理组当前选中的节点，用于重载配置后恢复。 */
   proxySelected?: Record<string, string>;
+  /** PC 独立规则覆写；缺失=继承原始 YAML，存在=按顺序完整替换规则列表。 */
+  desktopRuleOverride?: string[];
+  /** PC-only safe per-profile settings; absent keys inherit source. */
+  desktopConfigOverride?: Record<string, Object | undefined>;
 }

@@ -80,11 +80,17 @@ export const getExternalProviders: () => string;
 /** 更新系统 DNS */
 export const updateDns: (dnsList: string) => Promise<void>;
 
-/** 注册日志回调，收到 (message, value) */
-export const startLog: (callback: (message: string, value: string) => void) => void;
+/** 订阅内核日志；消息进入原生有界环形缓冲，由 drainLogs 主动拉取（不再跨线程回调 JS）。 */
+export const startLog: () => void;
 
-/** 停止日志回调 */
+/** 停止日志订阅并清空原生缓冲 */
 export const stopLog: () => void;
+
+/** 同步取走当前缓冲中的日志条目，返回 JSON 数组字符串（元素为内核日志 Message）。 */
+export const drainLogs: (maxItems?: number, maxBytes?: number) => string;
+
+/** 通过内核真实的 provider 更新流程刷新订阅资源；Promise 仅在更新成功后完成。 */
+export const updateProvider: (name: string) => Promise<void>;
 
 /** 启动 Unix socket IPC 服务 */
 export const startIpc: (path: string) => void;

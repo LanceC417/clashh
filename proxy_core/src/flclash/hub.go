@@ -10,9 +10,10 @@ import (
 	"clashh/core/tunprobe"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/netip"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -78,7 +79,9 @@ func handleUpdateConfig(bytes []byte) string {
 func sanitizeRuntimeRawConfig(raw *config.RawConfig) {
 	raw.AllowLan = false
 	raw.BindAddress = "127.0.0.1"
-	raw.LanAllowedIPs = nil
+	// 显式空列表会让入站过滤器拒绝所有来源（包括本机回环），nil 则回退内核默认值。
+	// 宿主永远只监听回环，这里显式仅允许回环，既不继承订阅名单也不放开 LAN。
+	raw.LanAllowedIPs = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}
 	raw.LanDisAllowedIPs = nil
 	raw.Port = 0
 	raw.SocksPort = 0
@@ -107,6 +110,7 @@ func sanitizeRuntimeRawConfig(raw *config.RawConfig) {
 func handleShutdown() bool {
 	handleStopListener()
 	StopTun()
+	handleStopLog()
 	executor.Shutdown()
 	isInit = false
 	return true
@@ -372,6 +376,19 @@ func handleGetExternalProviders() string {
 	return string(data)
 }
 
+// handleUpdateProvider 同步拉取一次当前配置中的 ProxyProvider；
+// 更新成功/失败直接来自内核，不把失败伪装为成功，也不在无网络时伪造结果。
+func handleUpdateProvider(name string) error {
+	if !validNativeID(name) {
+		return fmt.Errorf("供应商名称无效")
+	}
+	provider, ok := tunnel.Providers()[name]
+	if !ok || provider == nil {
+		return fmt.Errorf("供应商不存在: %s", name)
+	}
+	return provider.Update()
+}
+
 // ---------------------------------------------------------------------------
 // 日志
 // ---------------------------------------------------------------------------
@@ -379,9 +396,10 @@ func handleGetExternalProviders() string {
 const maxRequestList = 1000
 
 var (
-	logCallback     func(value string)
 	logCallbackLock sync.Mutex
 	logSubscription <-chan log.Event
+	logGeneration   uint64
+	bufferedLogs    = newLogRing()
 
 	requestList []statistic.Tracker
 	requestLock sync.RWMutex
@@ -438,37 +456,58 @@ func sampleTunPayload(since time.Time) (totals tunprobe.PayloadTotals) {
 	return
 }
 
-// handleStartLog：注册日志回调并真正订阅 mihomo 日志事件。
-func handleStartLog(fn func(value string)) {
+// handleStartLog：订阅 mihomo 日志事件，只追加到原生有界环形缓冲。
+// ArkTS 通过 drainLogs 在 JS 线程同步拉取；这里不跨线程创建或持有任何 napi_value。
+func handleStartLog() {
+	// 先订阅再切换当前代次，避免持有回调锁时进入日志源锁。
+	sub := log.Subscribe()
 	logCallbackLock.Lock()
-	logCallback = fn
 	old := logSubscription
-	logSubscription = log.Subscribe()
-	sub := logSubscription
+	logSubscription = sub
+	logGeneration++
+	generation := logGeneration
+	bufferedLogs.clear()
 	logCallbackLock.Unlock()
 
 	if old != nil {
 		log.UnSubscribe(old)
 	}
-	go func(events <-chan log.Event) {
+	go func(events <-chan log.Event, generation uint64) {
 		for event := range events {
-			logObserver(event.LogLevel, event.Payload)
+			// 即使已被新订阅替换，也继续排空旧通道直到关闭，避免源侧阻塞或泄漏 worker。
+			appendLogEvent(generation, event.LogLevel, event.Payload)
 		}
-	}(sub)
-	log.Infoln("日志回调已注册")
+	}(sub, generation)
+	log.Infoln("日志订阅已启动（轮询）")
 }
 
-// handleStopLog：停止日志回调并取消订阅
+// appendLogEvent 在同一把锁下验证代次并追加，保证停止后的旧 worker 不能写入新缓冲。
+func appendLogEvent(generation uint64, level log.LogLevel, payload string) {
+	logCallbackLock.Lock()
+	defer logCallbackLock.Unlock()
+	if logSubscription == nil || logGeneration != generation {
+		return
+	}
+	logObserver(level, payload)
+}
+
+// handleStopLog：取消订阅并清空缓冲；已启动的 worker 会排空旧通道后自行退出。
 func handleStopLog() {
 	logCallbackLock.Lock()
 	sub := logSubscription
 	logSubscription = nil
-	logCallback = nil
+	logGeneration++
+	bufferedLogs.clear()
 	logCallbackLock.Unlock()
 
 	if sub != nil {
 		log.UnSubscribe(sub)
 	}
+}
+
+// handleDrainLogs：取走一批待展示日志并编码为 JSON 数组。
+func handleDrainLogs(maxItems, maxBytes int) string {
+	return encodeLogBatch(bufferedLogs.drain(maxItems, maxBytes))
 }
 
 func handleGetRequestList() string {
@@ -484,20 +523,10 @@ func handleClearRequestList() {
 	requestLock.Unlock()
 }
 
-// logObserver：把 mihomo 日志事件转成 App 可解析的 JSON
+// logObserver：把 mihomo 日志事件转成 App 可解析的 JSON 并写入轮询缓冲。
+// 调用方必须持有 logCallbackLock。
 func logObserver(level log.LogLevel, payload string) {
-	logCallbackLock.Lock()
-	callback := logCallback
-	logCallbackLock.Unlock()
-	if callback == nil {
-		return
-	}
-	msg := Message{
-		Type:    strings.ToLower(level.String()),
-		Payload: payload,
-	}
-	data, _ := json.Marshal(msg)
-	callback(string(data))
+	bufferedLogs.push(encodeLogMessage(level.String(), payload))
 }
 
 // handleGetMemory：获取内存占用

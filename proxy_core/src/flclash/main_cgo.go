@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
 	napi "github.com/likuai2010/ohos-napi"
 	"github.com/likuai2010/ohos-napi/entry"
@@ -23,34 +22,6 @@ import (
 	mlog "github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 )
-
-// ThreadsafeFunction 的生命周期：App 在每次启动/停止时重复注册回调，
-// 旧回调必须显式 release，否则每次重连都会泄漏一个 NAPI 回调。
-var (
-	napiTsLock sync.Mutex
-	logTsFunc  *js.TsFunc
-)
-
-func releaseTsFunc(ts *js.TsFunc) {
-	if ts == nil {
-		return
-	}
-	if status := napi.ReleaseThreadsafeFunction(ts.Value); status != napi.StatusOK && status != napi.StatusClosing {
-		mlog.Warnln("释放 NAPI 回调失败: status=%d", status)
-	}
-}
-
-func installLogCallback(ts *js.TsFunc) {
-	napiTsLock.Lock()
-	old := logTsFunc
-	logTsFunc = ts
-	napiTsLock.Unlock()
-	releaseTsFunc(old)
-}
-
-func clearLogCallback() {
-	installLogCallback(nil)
-}
 
 // ---------------------------------------------------------------------------
 // 内核生命周期
@@ -113,7 +84,6 @@ func forceGc(env js.Env, this js.Value, args []js.Value) any {
 // shutdownClash：关闭隧道并释放内核运行状态
 func shutdownClash(env js.Env, this js.Value, args []js.Value) any {
 	handleShutdown()
-	clearLogCallback()
 	return nil
 }
 
@@ -338,34 +308,56 @@ func setMixedPort(env js.Env, this js.Value, args []js.Value) any {
 // 日志
 // ---------------------------------------------------------------------------
 
-// startLog：注册日志回调（args[0] 为 (message, value) 回调）。
-// 重新注册时先释放旧回调，避免 App 反复进入日志页时泄漏。
+// startLog：启动有界环形缓冲订阅。原 NAPI 回调参数保留仅为兼容旧调用，
+// 不再跨线程持有 napi_value；ArkTS 改为轮询 drainLogs。
 func startLog(env js.Env, this js.Value, args []js.Value) any {
-	if len(args) < 1 {
-		return nil
-	}
-	tsfn := env.CreateThreadsafeFunction(args[0], "startLog")
-	if tsfn.Status != napi.StatusOK {
-		mlog.Warnln("startLog 创建回调失败: status=%d", tsfn.Status)
-		return nil
-	}
-	installLogCallback(&tsfn)
-	handleStartLog(func(value string) {
-		napiTsLock.Lock()
-		cb := logTsFunc
-		if cb != nil {
-			cb.Call(env.ValueOf("startLog"), env.ValueOf(value))
-		}
-		napiTsLock.Unlock()
-	})
+	handleStartLog()
 	return nil
 }
 
-// stopLog：停止日志回调并释放 TSFN
+// stopLog：退订并清空尚未拉取的日志。
 func stopLog(env js.Env, this js.Value, args []js.Value) any {
 	handleStopLog()
-	clearLogCallback()
 	return nil
+}
+
+// drainLogs：仅在 JS 线程同步返回一批已编码日志；可选参数为条数与字节预算。
+func drainLogs(env js.Env, this js.Value, args []js.Value) any {
+	maxItems := defaultLogDrainItems
+	maxBytes := defaultLogDrainBytes
+	if len(args) > 0 {
+		if v, _ := napi.GetValueInt32(env.Env, args[0].Value); v > 0 {
+			maxItems = int(v)
+		}
+	}
+	if len(args) > 1 {
+		if v, _ := napi.GetValueInt32(env.Env, args[1].Value); v > 0 {
+			maxBytes = int(v)
+		}
+	}
+	return handleDrainLogs(maxItems, maxBytes)
+}
+
+// updateProvider：异步更新指定供应商；成功 Resolve(nil)，失败以真实 err 文本 Reject。
+func updateProvider(env js.Env, this js.Value, args []js.Value) any {
+	promise := env.NewPromise()
+	if len(args) < 1 {
+		promise.Reject("缺少供应商名称")
+		return promise
+	}
+	name, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
+	if !validNativeID(name) {
+		promise.Reject("供应商名称无效")
+		return promise
+	}
+	go func() {
+		if err := handleUpdateProvider(name); err != nil {
+			promise.Reject(err.Error())
+			return
+		}
+		promise.Resolve(nil)
+	}()
+	return promise
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +446,8 @@ func init() {
 	entry.Export("updateDns", js.AsCallback(updateDns))
 	entry.Export("startLog", js.AsCallback(startLog))
 	entry.Export("stopLog", js.AsCallback(stopLog))
+	entry.Export("drainLogs", js.AsCallback(drainLogs))
+	entry.Export("updateProvider", js.AsCallback(updateProvider))
 	entry.Export("startIpc", js.AsCallback(startIpc))
 }
 

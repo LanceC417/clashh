@@ -84,7 +84,15 @@ export enum RpcMethod {
   /** 查询版本 */
   GetVersion = 33,
   /** 查询内存 */
-  GetMemory = 34
+  GetMemory = 34,
+  /** 电脑端：启动本机回环 HTTP/SOCKS 入口并做协议握手自检，不创建虚拟网卡（由桌面宿主分发） */
+  StartLocalProxy = 35,
+  /** 电脑端：仅停止本机代理监听器，不销毁内核进程 */
+  StopLocalProxy = 36,
+  /** 只构造最终下发请求，不加载、不启用连接；电脑端配置预览。 */
+  PreviewProfile = 37,
+  /** 最近一次成功加载的请求快照，不代表 Go 内核内部规范化后的配置。 */
+  QueryAppliedProfile = 38
 }
 
 /** RPC 请求 */

@@ -56,7 +56,7 @@ export default function trafficStatsTest() {
   describe('TrafficStats', () => {
     it('extractsRealEgress', 0, () => {
       expect(trafficEgressOf(['DIRECT'])).assertEqual('DIRECT');
-      expect(trafficEgressOf(['Selector', 'hk-01'])).assertEqual('hk-01');
+      expect(trafficEgressOf(['hk-01', 'Selector'])).assertEqual('hk-01');
       expect(trafficEgressOf([])).assertEqual(TRAFFIC_UNKNOWN_EGRESS);
       expect(trafficRuleOf('')).assertEqual(TRAFFIC_UNKNOWN_RULE);
       expect(trafficRuleOf('GeoIP')).assertEqual('GeoIP');
@@ -66,7 +66,7 @@ export default function trafficStatsTest() {
       const samples = [
         flowSampleFromConnection(makeConn('a', ['DIRECT'], 'DomainSuffix', 100, 200)),
         // 多跳链：单条 Tracker 累计值，只计一次，不按跳数放大。
-        flowSampleFromConnection(makeConn('b', ['Selector', 'hk-01'], 'GeoIP', 300, 400))
+        flowSampleFromConnection(makeConn('b', ['hk-01', 'Selector'], 'GeoIP', 300, 400))
       ];
       const b = aggregateTrafficFlows(samples);
       expect(b.byEgress['DIRECT'].upload).assertEqual(100);
