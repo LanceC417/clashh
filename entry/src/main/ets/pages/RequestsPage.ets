@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { showClashToast } from '../common/ClashPopup';
 // RequestsPage：展示内核记录的最近连接请求。
 //
@@ -196,11 +197,11 @@ export struct RequestsPage {
                   .onClick(() => { this.showMore(); })
               }
             }
-          }.padding({ left: 12, right: 12, top: 6, bottom: 24 }).layoutWeight(1).scrollBar(BarState.Off)
+          }.padding({ left: 12, right: 12, top: 6, bottom: 24 }).layoutWeight(1).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
         }
       }
       .width('100%').height('100%')
-      .constraintSize({ maxWidth: 960 })
+      .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 960 })
     }
     .title($r('app.string.requests_title'), this.destinationTitle)
     .hideBackButton(false)

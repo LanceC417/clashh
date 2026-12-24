@@ -62,6 +62,15 @@
             "resource": "$profile:form_config"
           }
         ]
+      },
+      {
+        "name": "ClashStatusBarAbility",
+        "srcEntry": "./ets/statusservice/ClashStatusBarAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:launcher_layered",
+        "label": "$string:EntryAbility_label",
+        "type": "statusBarView",
+        "exported": true
       }
     ],
     "requestPermissions": [

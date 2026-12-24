@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 // ResourcesPage：展示内核实际存在的 Geo 数据文件，不伪造更新时间。
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
@@ -103,7 +104,7 @@ export struct ResourcesPage {
             }.padding(14).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
           }
       }.padding({ left: 12, right: 12, top: 12, bottom: 24 }).width('100%')
-        .constraintSize({ maxWidth: 840 }).scrollBar(BarState.Off)
+        .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 840 }).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
     }
     .title($r('app.string.resources_title'), this.destinationTitle)
     .hideBackButton(false)

@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 // LogsPage：订阅 Go 内核日志并在页面生命周期内展示。
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
@@ -294,11 +295,11 @@ export struct LogsPage {
                 }.padding({ left: 12, right: 12, top: 6, bottom: 6 }).width('100%')
               }
             }, (item: LogItem, index: number) => `${item.time}-${index}`)
-          }.layoutWeight(1).padding({ bottom: 24 }).scrollBar(BarState.Off)
+          }.layoutWeight(1).padding({ bottom: 24 }).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
         }
       }
       .width('100%').height('100%')
-      .constraintSize({ maxWidth: 960 })
+      .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1440 : 960 })
     }
     .onShown(() => this.setPageShown(true))
     .onHidden(() => this.setPageShown(false))

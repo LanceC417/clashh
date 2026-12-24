@@ -1,15 +1,46 @@
 // First launch and About/Settings always show the same complete local policy.
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import { acceptPrivacy, hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../common/FirstLaunchPrivacy';
 
 @Component
 export struct PrivacyPolicyView {
   @Prop consent: boolean = false;
+  @Prop embedded: boolean = false;
+  @Prop localeOverride: string = '';
+  @State policyLanguage: string = 'en';
+  @State policyBody: string = '';
   @StorageLink('safeTop') safeTop: number = 0;
   @StorageLink('safeBottom') safeBottom: number = 0;
   @State saving: boolean = false;
   @State declined: boolean = false;
   @State failed: boolean = false;
+
+  aboutToAppear(): void {
+    let lang = this.localeOverride;
+    if (lang !== 'zh' && lang !== 'en') {
+      try { lang = i18n.System.getSystemLanguage().toLowerCase().startsWith('zh') ? 'zh' : 'en'; }
+      catch (_) { lang = 'en'; }
+    }
+    this.selectLanguage(lang);
+  }
+
+  private selectLanguage(lang: string): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const manager = context.resourceManager;
+      const config = manager.getOverrideConfiguration();
+      config.locale = lang === 'zh' ? 'zh-CN' : 'en-US';
+      const body = manager.getOverrideResourceManager(config).getStringByNameSync('privacy_policy_body');
+      if (body.length > 0) {
+        this.policyLanguage = lang;
+        this.policyBody = body;
+      }
+    } catch (_) {
+      this.policyBody = '';
+    }
+  }
 
   private async agree(): Promise<void> {
     if (this.saving) return;
@@ -22,7 +53,7 @@ export struct PrivacyPolicyView {
       await acceptPrivacy(context);
       if (!hasAcceptedPrivacy(context)) throw new Error('Privacy consent could not be verified');
       context.eventHub.emit(PRIVACY_ACCEPTED_EVENT);
-      await router.replaceUrl({ url: 'pages/Index' });
+      await router.replaceUrl({ url: deviceInfo.deviceType === '2in1' ? 'pages/DesktopShell' : 'pages/Index' });
     } catch (err) {
       this.failed = true;
     } finally {
@@ -37,6 +68,7 @@ export struct PrivacyPolicyView {
           Text($r('app.string.privacy_welcome'))
             .fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.privacy_text'))
         }
+        if (!this.embedded) {
         Row() {
           if (!this.consent) {
             Button($r('app.string.privacy_back'), { type: ButtonType.Capsule })
@@ -49,15 +81,26 @@ export struct PrivacyPolicyView {
             .layoutWeight(1).textAlign(this.consent ? TextAlign.Center : TextAlign.Start)
             .padding({ left: this.consent ? 0 : 12 })
         }.width('100%')
+        }
         if (this.consent) {
           Text($r('app.string.privacy_prompt')).fontSize(14).fontColor($r('app.color.privacy_secondary'))
             .textAlign(TextAlign.Center)
         }
       }.width('100%').padding({ left: 18, right: 18, top: 10 })
 
+      Row({ space: 8 }) {
+        Button('简体中文').type(ButtonType.Normal).height(32)
+          .backgroundColor(this.policyLanguage === 'zh' ? $r('app.color.privacy_action') : $r('app.color.privacy_outline'))
+          .fontColor(this.policyLanguage === 'zh' ? $r('app.color.privacy_on_action') : $r('app.color.privacy_text'))
+          .onClick(() => { this.selectLanguage('zh'); })
+        Button('English').type(ButtonType.Normal).height(32)
+          .backgroundColor(this.policyLanguage === 'en' ? $r('app.color.privacy_action') : $r('app.color.privacy_outline'))
+          .fontColor(this.policyLanguage === 'en' ? $r('app.color.privacy_on_action') : $r('app.color.privacy_text'))
+          .onClick(() => { this.selectLanguage('en'); })
+      }.width('100%').justifyContent(FlexAlign.Center)
       Scroll() {
         Column() {
-          Text($r('app.string.privacy_policy_body'))
+          Text(this.policyBody.length > 0 ? this.policyBody : $r('app.string.privacy_policy_body'))
             .fontSize(14).lineHeight(24).fontColor($r('app.color.privacy_text')).width('100%')
         }.width('100%').padding(18).backgroundColor($r('app.color.privacy_panel')).borderRadius(18)
       }.width('100%').layoutWeight(1).padding({ left: 18, right: 18 })

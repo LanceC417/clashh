@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE, desktopActivate } from '../common/DesktopDevice';
 import { showClashToast, showClashDialog } from '../common/ClashPopup';
 // ConfigurationPage：配置页
 // 功能：订阅列表、扫码/链接/文件导入、新建、启用/更新/删除
@@ -629,7 +630,7 @@ export struct ConfigurationPage {
                 .onClick(() => this.importFromUrl())
             }
             .padding({ top: 8, bottom: 4 })
-            .width('100%').constraintSize({ maxWidth: 720 })
+            .width('100%').constraintSize({ maxWidth: DESKTOP_DEVICE ? 1120 : 720 })
             if (this.loading) {
               // 等待远程订阅下载时明确告知用户，不用按钮置灰代替进度反馈。
               Row({ space: 8 }) {
@@ -640,7 +641,7 @@ export struct ConfigurationPage {
               }
               .width('100%').justifyContent(FlexAlign.Center).padding({ top: 8, bottom: 8 })
             }
-            if (this.profiles.length > 0) {
+            if (this.profiles.length > 0 && !DESKTOP_DEVICE) {
               Text($r('app.string.config_swipe_hint')).fontSize(11)
                 .fontColor($r('sys.color.font_tertiary')).width('100%').padding({ top: 4, bottom: 6 })
             }
@@ -668,7 +669,7 @@ export struct ConfigurationPage {
           ForEach(this.sortedProfiles(), (p: Profile) => {
             ListItem() {
               this.ProfileCard(p)
-            }.width('100%').constraintSize({ maxWidth: 720 })
+            }.width('100%').constraintSize({ maxWidth: DESKTOP_DEVICE ? 1120 : 720 })
               .swipeAction(this.profileSwipeOptions(p))
           // 包含检查结果、自动检查开关与套餐，避免未变化下载复用陈旧卡片。
           }, (p: Profile) => subscriptionRowKey(p, this.hasRescue(p.uid), this.hasCleanup(p.uid)))
@@ -682,7 +683,7 @@ export struct ConfigurationPage {
       .contentEndOffset(this.dockClearance + this.scrollInsets.bottom)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .clipContent(ContentClipMode.BOUNDARY)
-      .scrollBar(BarState.Off)
+      .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
     }
     .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
@@ -760,12 +761,12 @@ export struct ConfigurationPage {
           }
           .padding({ left: 12, right: 12, top: 12, bottom: 24 })
           .width('100%')
-          .constraintSize({ maxWidth: 720 })
+          .constraintSize({ maxWidth: DESKTOP_DEVICE ? 1120 : 720 })
         }
         .width('100%')
         .height('100%')
         .align(Alignment.Top)
-        .scrollBar(BarState.Off)
+        .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       }
       .title($r('app.string.config_detail_title'), this.destinationTitle)
       .menus([{
@@ -903,6 +904,27 @@ export struct ConfigurationPage {
   }
 
   @Builder
+  private DesktopProfileActions(p: Profile) {
+    // Mouse/keyboard users must not need touch-only swipe gestures.
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+      Button((p.pinnedAt ?? 0) > 0 ? $r('app.string.config_unpin') : $r('app.string.config_pin'))
+        .buttonStyle(ButtonStyleMode.TEXTUAL).height(36).enabled(!this.pinChanging && !this.swipeBusy)
+        .onClick(() => { void this.toggleProfilePin(p); })
+      Button($r('app.string.config_edit')).buttonStyle(ButtonStyleMode.TEXTUAL).height(36)
+        .enabled(!this.savingMetadata && !this.swipeBusy)
+        .onClick(() => { void this.profileSwipeAction(p, 'edit'); })
+      Button($r('app.string.config_update')).buttonStyle(ButtonStyleMode.TEXTUAL).height(36)
+        .enabled(!this.swipeBusy && p.type === ProfileType.Remote && !this.hasRescue(p.uid) &&
+          !this.hasCleanup(p.uid) && this.recoveringUid.length === 0 && this.cleaningUid.length === 0)
+        .onClick(() => { void this.profileSwipeAction(p, 'update'); })
+      Button($r('app.string.config_delete')).buttonStyle(ButtonStyleMode.TEXTUAL).height(36)
+        .fontColor($r('app.color.error'))
+        .enabled(!this.swipeBusy && !this.hasRescue(p.uid) && this.recoveringUid.length === 0)
+        .onClick(() => { void this.profileSwipeAction(p, 'delete'); })
+    }.width('100%')
+  }
+
+  @Builder
   ProfileCard(p: Profile) {
     Column({ space: 6 }) {
       // 卡片主体负责切换；自动检查、恢复与清理按钮放在兄弟区域，
@@ -937,7 +959,13 @@ export struct ConfigurationPage {
       .width('100%')
       .accessibilityDescription(p.uid === this.currentUid ?
         $r('app.string.config_current') : $r('app.string.config_enable'))
+      .focusable(DESKTOP_DEVICE)
+      .onKeyEvent((event: KeyEvent): boolean => desktopActivate(event, () => { void this.useProfile(p.uid); }))
       .onClick(() => { void this.useProfile(p.uid); })
+
+      if (DESKTOP_DEVICE) {
+        this.DesktopProfileActions(p)
+      }
 
       if (p.type === ProfileType.Remote || this.hasCleanup(p.uid) || this.hasRescue(p.uid)) {
         Column({ space: 3 }) {

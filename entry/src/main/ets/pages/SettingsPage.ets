@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { AppearanceChoice } from '../components/AppearanceChoice';
 import { showClashToast, showClashDialog, clashDialogMaterial, clashDialogWidth } from '../common/ClashPopup';
 // SettingsPage：设置页，使用原生 Navigation 栈式标题栏。
@@ -570,7 +571,7 @@ export struct SettingsPage {
           }
         }
         .padding({ left: 12, right: 12, bottom: 24 }).contentStartOffset(ROOT_TITLE_HEIGHT + 12)
-        .width('100%').constraintSize({ maxWidth: 840 }).layoutWeight(1).scrollBar(BarState.Off)
+        .width('100%').constraintSize({ maxWidth: 840 }).layoutWeight(1).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
     }
     .title(this.pageText('settings_page_title'), this.destinationTitle)

@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 // MorePage：工具页主体及其内部子导航。Dock 由最外层 Index 统一持有。
 //
 // v0.2.0 重组：诊断优先——连接详情 / 请求记录 / 日志 / 资源归入“诊断”组并置顶；
@@ -91,28 +92,17 @@ export struct MorePage {
     Stack({ alignContent: Alignment.Top }) {
       Scroll() {
         Column({ space: 12 }) {
-          ForEach(this.groups, (group: MoreGroup) => {
-            Column({ space: 8 }) {
-              Text(group.title)
-                .fontSize(12)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .padding({ left: 4 })
-              // 工具入口一行一个，自上而下排列。
-              Column() {
-                ForEach(group.items, (item: MoreItem) => {
-                  this.EntryRow(item)
-                }, (item: MoreItem) => item.route)
-              }
-              .width('100%')
-              .backgroundColor($r('sys.color.comp_background_primary'))
-              .borderRadius(16)
-              .clip(true)
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-            .margin({ top: 8 })
-          }, (group: MoreGroup) => group.key)
+          if (DESKTOP_DEVICE && this.widthBp >= 5) {
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start }) {
+              ForEach(this.groups, (group: MoreGroup) => {
+                this.ToolGroup(group)
+              }, (group: MoreGroup) => group.key)
+            }.width('100%')
+          } else {
+            ForEach(this.groups, (group: MoreGroup) => {
+              this.ToolGroup(group)
+            }, (group: MoreGroup) => group.key)
+          }
           Text($r('app.string.tools_footer'))
             .fontSize(11)
             .fontColor($r('sys.color.font_secondary'))
@@ -122,14 +112,14 @@ export struct MorePage {
         .padding({ left: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12,
           right: isWidePhoneBreakpoint(this.widthBp) ? 16 : 12, top: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
           bottom: this.dockClearance + this.scrollInsets.bottom })
-        .width('100%').constraintSize({ maxWidth: 840 })
+        .width('100%').constraintSize({ maxWidth: DESKTOP_DEVICE ? 1120 : 840 })
         .alignItems(HorizontalAlign.Start)
       }
       .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       // Scroll 内容不足一屏时默认垂直居中，这里必须顶部对齐。
       .align(Alignment.Top)
-      .scrollBar(BarState.Off)
+      .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       .clipContent(ContentClipMode.BOUNDARY)
       .onAreaChange((_: Area, area: Area) => { this.edgeToEdge.measureScroll(area); })
     }
@@ -137,6 +127,22 @@ export struct MorePage {
     .width('100%')
     .height('100%')
     .backgroundColor($r('sys.color.background_secondary'))
+  }
+
+  @Builder
+  private ToolGroup(group: MoreGroup) {
+    Column({ space: 8 }) {
+      Text(group.title).fontSize(12).fontColor($r('sys.color.font_secondary'))
+        .width('100%').padding({ left: 4 })
+      Column() {
+        ForEach(group.items, (item: MoreItem) => {
+          this.EntryRow(item)
+        }, (item: MoreItem) => item.route)
+      }.width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(16).clip(true)
+    }
+    .width(DESKTOP_DEVICE && this.widthBp >= 5 ? '49%' : '100%')
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: 8 })
   }
 
   @Builder
@@ -160,6 +166,24 @@ export struct MorePage {
 
   @Builder
   private EntryRow(item: MoreItem) {
+    if (DESKTOP_DEVICE) {
+      Button({ type: ButtonType.Normal }) {
+        this.EntryContent(item)
+      }.width('100%').height(64).padding(14).borderRadius(0)
+        .backgroundColor(Color.Transparent).focusable(true)
+        .accessibilityText(item.title).accessibilityDescription(item.desc)
+        .onClick(() => { this.pathStack.pushPathByName(item.route, null); })
+    } else {
+      Row() {
+        this.EntryContent(item)
+      }.padding(14).width('100%')
+        .accessibilityText(item.title).accessibilityDescription(item.desc)
+        .onClick(() => { this.pathStack.pushPathByName(item.route, null); })
+    }
+  }
+
+  @Builder
+  private EntryContent(item: MoreItem) {
     Row({ space: 12 }) {
       SymbolGlyph(item.icon).fontSize(21).fontColor([$r('app.color.brand')])
       Column({ space: 2 }) {
@@ -168,12 +192,6 @@ export struct MorePage {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('sys.color.font_secondary')])
     }
-    .padding(14)
     .width('100%')
-    .accessibilityText(item.title)
-    .accessibilityDescription(item.desc)
-    .onClick(() => {
-      this.pathStack.pushPathByName(item.route, null);
-    })
   }
 }

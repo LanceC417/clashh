@@ -1,6 +1,8 @@
 {
   "src": [
     "pages/Index",
+    "pages/DesktopShell",
+    "pages/StatusBarPanel",
     "pages/PrivacyConsent",
     "pages/PrivacyPolicy"
   ]

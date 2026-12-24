@@ -12,6 +12,8 @@ import { mainProxyPlan } from '../viewmodel/MainProxyPlan';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { I18n } from 'proxy_core';
+import { DESKTOP_OVERVIEW_WIDTH } from '../common/DesktopLayout';
+import { DESKTOP_DEVICE, desktopActivate } from '../common/DesktopDevice';
 import { groupDisplayName } from '../service/ShareLinkModel';
 
 // 延迟着色阈值（ms），与原代理页保持一致。
@@ -27,6 +29,10 @@ export struct HomeProxySection {
   onGoConfig: () => void = () => {};
 
   @BuilderParam overview: () => void = this.EmptyOverview;
+  @Prop @Watch('onSplitOverviewChanged') splitOverview: boolean = false;
+  @Prop desktopRail: boolean = false;
+  @Prop overviewWidth: number = DESKTOP_OVERVIEW_WIDTH;
+  @Prop proxyPaneWidth: number = 480;
   @Prop contentWidth: Length = '100%';
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
@@ -101,6 +107,7 @@ export struct HomeProxySection {
   }
 
   aboutToAppear(): void {
+    this.rows.setSeparateOverview(this.splitOverview);
     this.appearedAt = Date.now();
     void this.showPreview();
     this.vm.onChange = () => {
@@ -109,6 +116,10 @@ export struct HomeProxySection {
     if (this.active) {
       this.refresh();
     }
+  }
+
+  onSplitOverviewChanged(): void {
+    this.rows.setSeparateOverview(this.splitOverview);
   }
 
   onActiveChanged(): void {
@@ -307,41 +318,59 @@ export struct HomeProxySection {
   private EmptyOverview() { Column() {} }
 
   build() {
-    List() {
-      LazyForEach(this.rows, (row: HomeProxyListRow) => {
-        ListItem() {
-          if (row.kind === 'overview') {
+    Row({ space: this.splitOverview ? 16 : 0 }) {
+      if (this.splitOverview) {
+        Scroll() {
+          Column() {
             this.overview()
-          } else if (row.kind === 'mode') {
-            this.ModeRow()
-          } else if (row.kind === 'intro') {
-            this.ProxyIntro()
-          } else if (row.kind === 'group') {
-            this.GroupHeader(row)
-          } else {
-            this.NodeRow(row)
           }
+          .width('100%').padding({ top: this.topInset, bottom: this.bottomInset })
         }
-        .width('100%')
-        .enabled(!this.showingSnapshot || row.kind === 'intro' || row.kind === 'overview')
-        .padding({ top: row.kind === 'overview' ? this.topInset : 0,
-          bottom: row.kind === 'overview' ? 12 : (row.kind === 'mode' ? 10 : 0) })
-        .backgroundColor(row.kind === 'overview' || row.kind === 'mode' ? Color.Transparent :
-          $r('sys.color.comp_background_primary'))
-        .borderRadius({ topLeft: row.kind === 'intro' ? 16 : 0, topRight: row.kind === 'intro' ? 16 : 0,
-          bottomLeft: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0,
-          bottomRight: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0 })
-        .clip(true)
-      }, (row: HomeProxyListRow) => row.id + ':' + row.revision)
+        .width(this.overviewWidth).height(LayoutPolicy.matchParent)
+        .align(Alignment.Top).scrollBar(BarState.Auto)
+        .clipContent(ContentClipMode.BOUNDARY)
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      }
+      List() {
+        LazyForEach(this.rows, (row: HomeProxyListRow) => {
+          ListItem() {
+            if (row.kind === 'overview') {
+              this.overview()
+            } else if (row.kind === 'mode') {
+              this.ModeRow()
+            } else if (row.kind === 'intro') {
+              this.ProxyIntro()
+            } else if (row.kind === 'group') {
+              this.GroupHeader(row)
+            } else {
+              this.NodeRow(row)
+            }
+          }
+          .width('100%')
+          .enabled(!this.showingSnapshot || row.kind === 'intro' || row.kind === 'overview')
+          .padding({ top: row.kind === 'overview' || (this.splitOverview && row.kind === 'mode') ? this.topInset : 0,
+            bottom: row.kind === 'overview' ? 12 : (row.kind === 'mode' ? 10 : 0) })
+          .backgroundColor(row.kind === 'overview' || row.kind === 'mode' ? Color.Transparent :
+            $r('sys.color.comp_background_primary'))
+          .borderRadius({ topLeft: row.kind === 'intro' ? 16 : 0, topRight: row.kind === 'intro' ? 16 : 0,
+            bottomLeft: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0,
+            bottomRight: row.last || (row.kind === 'intro' && this.groupCount === 0) ? 16 : 0 })
+          .clip(true)
+        }, (row: HomeProxyListRow) => row.id + ':' + row.revision)
+      }
+      .width(this.splitOverview ? this.proxyPaneWidth : this.contentWidth).constraintSize({ maxWidth: this.desktopRail ? 1440 : 840 }).height(LayoutPolicy.matchParent)
+      .padding({ left: this.splitOverview ? 0 : 16, right: this.splitOverview ? 0 : 16 })
+      .contentEndOffset(this.bottomInset)
+      .cachedCount(3)
+      .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
+      .clipContent(ContentClipMode.BOUNDARY)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      .onAreaChange((_: Area, area: Area) => this.onViewportChange(area))
     }
-    .width(this.contentWidth).constraintSize({ maxWidth: 840 }).height(LayoutPolicy.matchParent)
-    .padding({ left: 16, right: 16 })
-    .contentEndOffset(this.bottomInset)
-    .cachedCount(3)
-    .scrollBar(BarState.Off)
-    .clipContent(ContentClipMode.BOUNDARY)
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .onAreaChange((_: Area, area: Area) => this.onViewportChange(area))
+    .width('100%').constraintSize({ maxWidth: this.desktopRail ? 1440 : undefined }).height('100%')
+    .padding({ left: this.splitOverview ? 20 : 0, right: this.splitOverview ? 20 : 0 })
+    .justifyContent(this.splitOverview ? FlexAlign.Start : FlexAlign.Center)
+    .alignItems(VerticalAlign.Top)
   }
 
   @Builder
@@ -369,6 +398,8 @@ export struct HomeProxySection {
           .fontColor([$r('sys.color.font_secondary')])
       }
       .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 })
+      .focusable(DESKTOP_DEVICE)
+      .onKeyEvent((event: KeyEvent): boolean => desktopActivate(event, () => { this.onGoConfig(); }))
       .onClick(() => this.onGoConfig())
 
       Divider().color($r('sys.color.comp_divider')).strokeWidth(1)
@@ -487,6 +518,8 @@ export struct HomeProxySection {
               .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          .focusable(DESKTOP_DEVICE)
+          .onKeyEvent((event: KeyEvent): boolean => desktopActivate(event, () => { this.rowToggle(row.group); }))
         if (row.route?.canPin) {
           Button(row.route?.pinned ? $r('app.string.proxy_unpin') : $r('app.string.proxy_pin'))
             .height(30).fontSize(12).padding({ left: 8, right: 8 }).margin({ right: 5 })
@@ -549,12 +582,19 @@ export struct HomeProxySection {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor((row.selected) ? $r('app.color.brand') : $r('sys.color.font_primary'))
+        .focusable(DESKTOP_DEVICE)
+        .onKeyEvent((event: KeyEvent): boolean => desktopActivate(event, () => { this.nodeSelect(row.group, row.name); }))
       if (row.testing) {
         LoadingProgress().width(14).height(14)
       } else {
         Text(this.delayText(row))
           .fontSize(11)
           .fontColor(this.delayColor(row))
+          .focusable(DESKTOP_DEVICE)
+          .onKeyEvent((event: KeyEvent): boolean => desktopActivate(event, () => {
+            this.markInnerClick();
+            this.vm.testDelay(row.name);
+          }))
           .onClick(() => {
             this.markInnerClick();
             this.vm.testDelay(row.name);

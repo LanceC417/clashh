@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 // Render only authoritative VPN session totals. Detailed ledger dimensions remain internal.
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { TrafficViewModel, TrafficPageState } from '../viewmodel/TrafficViewModel';
@@ -100,7 +101,7 @@ export struct TrafficPage {
               }.width('100%').margin({ top: 18 })
             }
           }.width('100%').padding({ left: 12, right: 12, top: 12, bottom: 24 })
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+        }.width('100%').layoutWeight(1).scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
       }
     }
     .onShown(() => this.setPageShown(true))

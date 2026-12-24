@@ -22,6 +22,16 @@ import { I18n } from 'proxy_core';
 import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { sanitizeLogPayload } from '../service/DiagSanitize';
 
+// 系统/扩展拒绝 Promise 时不一定给 Error：只读取真实非空 message，空值/读取异常回退，绝不让错误处理再次抛错。
+function safeErrorMessage(error: Object | null | undefined, fallback: string): string {
+  try {
+    const message: string = (error as Error).message;
+    return typeof message === 'string' && message.length > 0 ? message : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 // 首页内容宽度：窄屏满宽，宽屏居中限宽
 const PageWidth = BreakpointFunction2D<string>({
   ['xs']: { ['hsm']: '100%', ['hmd']: '100%', ['hlg']: '100%' },
@@ -45,6 +55,10 @@ export struct HomePage {
   @State private scrollInsets: ScrollInsets = { top: 0, bottom: 0 };
   private readonly edgeToEdge = new EdgeToEdgeScroll((insets: ScrollInsets): void => { this.scrollInsets = insets; });
   @Prop dockClearance: number = 0;
+  @Prop desktopSplit: boolean = false;
+  @Prop desktopOverviewWidth: number = 300;
+  @Prop desktopProxyWidth: number = 480;
+  @Prop desktopRail: boolean = false;
   private readonly rootTitle: NavigationTitleOptions = immersiveRootTitle();
   /** 跳配置页（无配置 CTA / 订阅行用），由 Index 传入并切换 Tab。 */
   onGoConfig: () => void = () => {};
@@ -118,7 +132,7 @@ export struct HomePage {
           warmUpCore(context, store.current);
         }
       } catch (error) {
-        console.warn('[HomePage] 预热读取配置失败: ' + (error as Error).message);
+        console.warn('[HomePage] 预热读取配置失败: ' + safeErrorMessage(error, 'unknown'));
       }
     })();
   }
@@ -236,7 +250,7 @@ export struct HomePage {
       });
       await this.vm.refreshNow();
     } catch (error) {
-      console.error('[HomePage] 自动恢复检查失败: ' + (error as Error).message);
+      console.error('[HomePage] 自动恢复检查失败: ' + safeErrorMessage(error, 'unknown'));
     } finally {
       this.recoveryCheckInFlight = false;
       if (!this.previewReady && this.appForeground) {
@@ -273,18 +287,19 @@ export struct HomePage {
       await this.vm.refreshNow();
     } catch (e) {
       // 配置仍在操作时连接尚未启动。只给临时提示，避免留下错误的授权引导。
-      const reason = (e as Error)?.message || I18n.t('common_try_again');
+      // 拒绝值可能为空；先安全取真实消息，保证后续刷新/恢复路径仍能执行。
+      const reason = safeErrorMessage(e, '');
       if (reason === I18n.t('subscription_operation_busy') || reason === I18n.t('vpn_busy')) {
         if (!automatic) this.toast(reason);
         return;
       }
       if (!automatic) {
-        const safe = sanitizeLogPayload(reason);
+        const safe = sanitizeLogPayload(reason || I18n.t('common_try_again'));
         const detail: string = safe.split('\n')[0].trim().substring(0, 100);
         this.connectError = I18n.t('home_connect_failed', detail);
         this.toast(this.connectError);
       } else {
-        console.error('[HomePage] 自动恢复失败: ' + reason);
+        console.error('[HomePage] 自动恢复失败: ' + (reason || 'unknown'));
       }
       // 只在系统明确确认网卡消失时发布断开；同时作废开始于清理前的旧轮询，防止闪回已连接。
       if ((await isOwnVpnActive()) === false) this.vm.confirmStopped();
@@ -309,7 +324,7 @@ export struct HomePage {
       }
       result.warnings.forEach((warning: string) => this.toast(warning));
     } catch (e) {
-      this.toast((e as Error).message);
+      this.toast(safeErrorMessage(e, I18n.t('common_try_again')));
     } finally {
       this.updateConnecting(false);
       void refreshAllCards(context, false);
@@ -349,7 +364,7 @@ export struct HomePage {
     try {
       showClashToast(this.getUIContext(), message);
     } catch (error) {
-      console.warn('[HomePage] 显示提示失败: ' + (error as Error).message);
+      console.warn('[HomePage] 显示提示失败: ' + safeErrorMessage(error, 'unknown'));
     }
   }
 
@@ -370,14 +385,16 @@ export struct HomePage {
   @Builder
   private BrandTitle() {
     Row({ space: 10 }) {
-      Image($r('app.media.clashh_logo')).width(44).height(44).objectFit(ImageFit.Contain)
+      if (!this.desktopRail) {
+        Image($r('app.media.clashh_logo')).width(44).height(44).objectFit(ImageFit.Contain)
+      }
       Column({ space: 4 }) {
-        Text('ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+        Text(this.desktopRail ? $r('app.string.tab_home') : 'ClashH').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
         Text(this.state.currentProfile || $r('app.string.home_no_profile')).fontSize(13)
           .fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
     }
-    .width(PageWidth(this.widthBp, this.heightBp)).constraintSize({ maxWidth: 840 })
+    .width(this.desktopRail ? '100%' : PageWidth(this.widthBp, this.heightBp)).constraintSize({ maxWidth: this.desktopRail ? 1440 : 840 })
     .padding({ left: 16, right: 16 })
     .height(ROOT_TITLE_HEIGHT)
     .alignItems(VerticalAlign.Center)
@@ -416,7 +433,11 @@ export struct HomePage {
           this.routeKey = key;
         },
         overview: () => { this.HomeOverview(); },
-        contentWidth: PageWidth(this.widthBp, this.heightBp),
+        contentWidth: this.desktopRail ? '100%' : PageWidth(this.widthBp, this.heightBp),
+        splitOverview: this.desktopSplit,
+        overviewWidth: this.desktopOverviewWidth,
+        proxyPaneWidth: this.desktopProxyWidth,
+        desktopRail: this.desktopRail,
         topInset: ROOT_TITLE_HEIGHT + this.scrollInsets.top + 8,
         bottomInset: this.dockClearance + this.scrollInsets.bottom,
         onViewportChange: (area: Area) => { this.edgeToEdge.measureScroll(area); }
@@ -433,7 +454,7 @@ export struct HomePage {
       Row() {
         Column({ space: 4 }) {
           Text(this.state.connected ? (this.routeExit || $r('app.string.home_connected')) :
-            (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            (this.state.currentProfile || $r('app.string.home_no_profile'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary')).maxLines(this.desktopSplit ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.connectionStatus()).fontSize(11).fontColor($r('sys.color.font_secondary'))
           if (!this.state.connected && !this.state.connecting && this.connectError.length > 0) {
             Text(this.connectError).fontSize(11).fontColor($r('app.color.error'))

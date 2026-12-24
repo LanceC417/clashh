@@ -26,11 +26,24 @@ import { backgroundKeeper } from '../service/BackgroundKeeper';
 import { recoverVpnIfNeeded } from '../service/VpnRecovery';
 import { subscriptionAutoCheck } from '../service/SubscriptionAutoCheck';
 import { AppState, I18n } from 'proxy_core';
+import { desktopCore } from '../desktop/DesktopCoreService';
+import { desktopTrafficLedger } from '../desktop/DesktopTrafficLedger';
+import { desktopPlatformService } from '../desktop/DesktopPlatformService';
+import { connectDesktopLocalCore } from '../desktop/DesktopLocalHost';
+import { setCorePreviewConnector } from '../service/CoreSession';
+import { setBackupExtraOfflineGuard } from '../service/BackupService';
 
 const TAG = 'EntryAbility';
 const CARD_TOGGLE_METHOD = 'toggleVpnFromCard';
 /** 首页在系统启动页下方先加载，留出约 1 秒完整 Logo 的截图时间。 */
 const START_WINDOW_HOLD_MS = 1000;
+
+/** 平台拒绝可能没有 Error.message；窗口唤起的日志也不能因异常值为空而中断。 */
+function desktopRevealErrorText(error: Error | BusinessError | null | undefined): string {
+  if (error === null || error === undefined) return 'unknown';
+  const candidate = error as Error;
+  return typeof candidate.message === 'string' && candidate.message.length > 0 ? candidate.message : String(error);
+}
 
 /** call 事件回调必须同步返回一个实现 rpc.Parcelable 的对象。 */
 class CardCallResult implements rpc.Parcelable {
@@ -54,19 +67,22 @@ class CardCallResult implements rpc.Parcelable {
 }
 
 export default class EntryAbility extends UIAbility {
+  // PC / 2in1 使用正式桌面壳：初始化真实服务，但不启用移动端卡片、网络观察者和自动恢复。
+  private readonly desktopDesignPreview: boolean = deviceInfo.deviceType === '2in1';
   private privacyAccepted: boolean = false;
   private privacyBusinessStarted: boolean = false;
+  private desktopWindowReady: boolean = false;
   private readonly onPrivacyAccepted = (): void => {
     this.privacyAccepted = hasAcceptedPrivacy(this.context);
-    if (this.privacyAccepted) {
-      this.startPrivacyBusiness();
-      if (AppStorage.get<boolean>('ClashH.appForeground') === true) {
-        subscriptionAutoCheck.resume(this.context);
-      }
-    }
+    if (!this.privacyAccepted) return;
+    this.startPrivacyBusiness();
+    if (this.desktopDesignPreview && this.desktopWindowReady) this.startDesktopPlatform();
+    if (AppStorage.get<boolean>('ClashH.appForeground') === true) subscriptionAutoCheck.resume(this.context);
   };
   private mainWindow?: window.Window;
   private windowStage?: window.WindowStage;
+  private desktopRevealPending: boolean = false;
+  private desktopRevealInFlight: boolean = false;
   private startWindowTimer: number = -1;
   private vpnNetConnection?: connection.NetConnection;
   private vpnObserver?: vpnExtension.VpnObserver;
@@ -83,7 +99,12 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
     AppStorage.setOrCreate<number>('ClashH.networkLossEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', 0);
-    this.registerCardCommands();
+    if (this.desktopDesignPreview) {
+      AppStorage.setOrCreate<boolean>('ClashH.desktop.systemDark',
+        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+      AppStorage.setOrCreate<string>('ClashH.desktop.systemLanguage', this.desktopSystemLanguage());
+    }
+    if (!this.desktopDesignPreview) this.registerCardCommands();
     if (this.privacyAccepted) this.startPrivacyBusiness();
   }
 
@@ -91,6 +112,16 @@ export default class EntryAbility extends UIAbility {
     if (!this.privacyAccepted || this.privacyBusinessStarted) return;
     this.privacyBusinessStarted = true;
     AppState.init(this.context.filesDir);
+    if (this.desktopDesignPreview) {
+      // 仅电脑端注册自托管预览内核；移动端保持由 VPN 扩展承载控制口。
+      setCorePreviewConnector(connectDesktopLocalCore);
+      desktopCore.init(this.context);
+      setBackupExtraOfflineGuard(async (): Promise<void> => { await desktopCore.assertOfflineForRestore(); });
+      // 同意隐私后随桌面进程启动账本，而不是等用户首次进入“流量”页才采样。
+      void desktopTrafficLedger.start(this.context);
+      desktopCore.setFinalTrafficSample(async (): Promise<void> => { await desktopTrafficLedger.finalSampleBeforeDisconnect(); });
+      return;
+    }
     this.startVpnNetworkObserver();
     this.registerContinuousTaskObserver();
     this.registerVpnAuthorizationObserver();
@@ -103,6 +134,13 @@ export default class EntryAbility extends UIAbility {
    */
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'onNewWant');
+    if (this.desktopDesignPreview) {
+      AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
+      AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
+      // 状态栏右键菜单等外部拉起复用单实例：必要时显式将已有主窗口带到前台。
+      this.requestDesktopReveal();
+      return;
+    }
     // 不依赖 targetPage 参数：官方 FAQ 显示 router 参数在 onCreate / onNewWant 里
     // 的挂载位置可能不同（后者常包在 parameters.params 的 JSON 字符串里）。
     // 应用目前没有其它深链接入口，被再次拉起时回到首页就是期望行为。
@@ -115,6 +153,28 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, TAG, 'onDestroy');
     try { this.context.eventHub.off(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted); } catch (_) {}
     subscriptionAutoCheck.pause();
+    this.desktopWindowReady = false;
+    if (this.desktopDesignPreview) {
+      this.clearStartWindowTimer();
+      // 先释放热键/状态栏资源，再销毁内核；清理失败只记录，不阻塞正常退出。
+      if (this.privacyBusinessStarted) {
+        desktopPlatformService.setWindowRevealHandler(null);
+        desktopPlatformService.dispose();
+        setCorePreviewConnector(null);
+        setBackupExtraOfflineGuard(null);
+        desktopCore.setFinalTrafficSample(null);
+        // 尽力保存最后样本；进程被强杀时由定时事务落盘和次次启动锚点保证不伪造累计。
+        // 同步捕获会话代际：等待期间若已重新 init，延迟清理不得销毁新会话的核心。
+        const closingGeneration: number = desktopCore.currentGeneration();
+        void (async (): Promise<void> => {
+          let timer: number = -1;
+          try { await Promise.race([desktopTrafficLedger.stop(), new Promise<void>((resolve): void => { timer = setTimeout(resolve, 4000); })]); }
+          catch (_) {}
+          finally { if (timer !== -1) clearTimeout(timer); desktopCore.dispose(closingGeneration); }
+        })();
+      }
+      return;
+    }
     this.clearStartWindowTimer();
     this.vpnNetConnection?.unregister((error: BusinessError) => {
       if (error) {
@@ -137,7 +197,7 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(0x0000, TAG, '注销卡片命令失败: %{public}s', (error as Error).message);
     }
-    backgroundKeeper.dispose();
+    if (this.privacyBusinessStarted) backgroundKeeper.dispose();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -146,11 +206,23 @@ export default class EntryAbility extends UIAbility {
     this.windowStage = windowStage;
     try {
       this.mainWindow = windowStage.getMainWindowSync();
+      if (this.desktopDesignPreview) {
+        this.mainWindow.setWindowLimits({ minWidth: 960, minHeight: 620, pixelUnit: window.PixelUnit.VP })
+          .then((limits: window.WindowLimits) => {
+            hilog.info(0x0000, TAG, 'desktop preview limits: %{public}s', JSON.stringify(limits));
+          }).catch((error: BusinessError) => {
+            hilog.warn(0x0000, TAG, 'desktop preview limits unavailable: %{public}s', error.message);
+          });
+        // 电脑端默认展开工作区；用户仍可通过系统标题栏还原为自由窗口。
+        this.mainWindow.maximize().catch((error: BusinessError) => {
+          hilog.warn(0x0000, TAG, 'desktop maximize unavailable: %{public}s', error.message);
+        });
+      }
       this.updateSystemBarAppearance(this.context.config.colorMode);
     } catch (error) {
       hilog.warn(0x0000, TAG, '获取主窗口失败: %{public}s', JSON.stringify(error));
     }
-    windowStage.loadContent(this.privacyAccepted ? 'pages/Index' : 'pages/PrivacyConsent', (err) => {
+    windowStage.loadContent(this.privacyAccepted ? (this.desktopDesignPreview ? 'pages/DesktopShell' : 'pages/Index') : 'pages/PrivacyConsent', (err) => {
       if (this.windowStage !== windowStage) return;
       if (err.code) {
         hilog.error(0x0000, TAG, '加载首页失败: %{public}s', JSON.stringify(err));
@@ -158,7 +230,11 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       // UIContext 就绪后使用实例级 MediaQuery（全局接口自 API 18 起已弃用）。
-      breakpointSystem.start(windowStage.getMainWindowSync().getUIContext());
+      if (!this.desktopDesignPreview) breakpointSystem.start(windowStage.getMainWindowSync().getUIContext());
+      if (this.desktopDesignPreview) {
+        this.desktopWindowReady = true;
+        if (this.privacyAccepted) this.startDesktopPlatform();
+      }
       hilog.info(0x0000, TAG, '首页加载成功');
       // 原生启动页继续覆盖首页；异步定时不阻塞 ArkUI 和首页的数据准备。
       // 仅随新 WindowStage 执行，热启动、普通回前台和无窗口卡片 call 不重播。
@@ -166,6 +242,18 @@ export default class EntryAbility extends UIAbility {
         this.startWindowTimer = -1;
         if (this.windowStage === windowStage) this.removeStartWindow(windowStage);
       }, START_WINDOW_HOLD_MS);
+    });
+  }
+
+  private startDesktopPlatform(): void {
+    if (!this.privacyAccepted || !this.desktopWindowReady || !this.privacyBusinessStarted) return;
+    // 热键唤起只操作已有主窗口；没有主窗口时不伪造新实例或冷启动承诺。
+    desktopPlatformService.setWindowRevealHandler((): void => {
+      this.requestDesktopReveal();
+    });
+    // 状态栏注册要求前台窗口；等桌面壳加载完成后再做 PC 专属探测与接入。
+    desktopPlatformService.init(this.context).catch((error: Error) => {
+      hilog.warn(0x0000, TAG, 'desktop platform init failed: %{public}s', error ? error.message : 'unknown');
     });
   }
 
@@ -189,14 +277,30 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     hilog.info(0x0000, TAG, 'onWindowStageDestroy');
+    this.desktopWindowReady = false;
     this.clearStartWindowTimer();
+    if (this.desktopDesignPreview && this.privacyBusinessStarted) {
+      // 窗口销毁前注销状态栏/热键；保留用户偏好，下一 WindowStage 成功后按偏好恢复。
+      desktopPlatformService.onMainWindowDestroyed().catch((error: Error) => {
+        hilog.warn(0x0000, TAG, 'desktop platform window cleanup failed: %{public}s', error ? error.message : 'unknown');
+      });
+    }
+    if (this.desktopDesignPreview) {
+      this.desktopRevealPending = false;
+    }
     this.windowStage = undefined;
-    breakpointSystem.stop();
+    if (!this.desktopDesignPreview) breakpointSystem.stop();
     this.mainWindow = undefined;
   }
 
   onConfigurationUpdate(config: Configuration): void {
     this.updateSystemBarAppearance(config.colorMode);
+    if (this.desktopDesignPreview) {
+      AppStorage.setOrCreate<boolean>('ClashH.desktop.systemDark',
+        config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+      AppStorage.setOrCreate<string>('ClashH.desktop.systemLanguage', this.desktopSystemLanguage());
+      return;
+    }
     // 系统配置更新后，服务文案重新绑定当前资源；原生页面的资源引用由框架直接更新。
     I18n.init(this.context.resourceManager);
     const localeEpoch: number = AppStorage.get<number>('ClashH.localeEpoch') ?? 0;
@@ -205,6 +309,14 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(0x0000, TAG, 'onForeground');
+    if (this.desktopDesignPreview) {
+      AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
+      AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
+      // restore() 只允许在前台恢复最小化主窗口；若唤起请求早于回调，补做一次。
+      if (this.desktopRevealPending) void this.flushDesktopReveal();
+      if (this.privacyAccepted) subscriptionAutoCheck.resume(this.context);
+      return;
+    }
     // setLanguage 是当前进程的全局覆盖；回到前台时重新读取系统实际语言，
     // 避免恢复跟随系统后，系统语言变化仍使用本次进程里的旧覆盖。
     const runtimeFollowLocale = AppStorage.get<string>('ClashH.runtimeFollowLocale') ?? '';
@@ -227,6 +339,12 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     hilog.info(0x0000, TAG, 'onBackground');
     subscriptionAutoCheck.pause();
+    if (this.desktopDesignPreview) {
+      // 本地回环代理或系统 VPN 活跃时，退到后台不释放内核；由桌面核心服务继续采样并保持状态。
+      AppStorage.setOrCreate<boolean>('ClashH.appForeground', false);
+      AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
+      return;
+    }
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', false);
     if (!this.privacyAccepted) return;
     // 用户返回桌面时主动对账，覆盖配置改名、删除、节点选择、恢复等其他入口。
@@ -244,6 +362,57 @@ export default class EntryAbility extends UIAbility {
     void VpnControlService.releaseWarmCore(this.context, 'app-background').catch((error: Error) => {
       hilog.warn(0x0000, TAG, '释放预热内核失败: %{public}s', error.message);
     });
+  }
+
+  /** 主窗口已显示时置顶；最小化时由平台支持的 restore() 还原，不把 showWindow 当作还原。 */
+  private requestDesktopReveal(): void {
+    this.desktopRevealPending = true;
+    void this.flushDesktopReveal();
+  }
+
+  private async flushDesktopReveal(): Promise<void> {
+    if (!this.desktopRevealPending || this.desktopRevealInFlight) return;
+    const mainWin = this.mainWindow;
+    if (mainWin === undefined) return;
+    this.desktopRevealInFlight = true;
+    try {
+      let status: window.WindowStatusType = window.WindowStatusType.UNDEFINED;
+      try {
+        status = mainWin.getWindowStatus();
+      } catch (error) {
+        hilog.warn(0x0000, TAG, 'desktop window status unavailable: %{public}s', desktopRevealErrorText(error));
+      }
+      // 状态未知（查询失败或接口不支持）时不能确认窗口是否已最小化：同样先试 restore，
+      // 它对已在前台的窗口只会置顶；失败再回落 showWindow，且不把待恢复标记当作已完成。
+      if (status === window.WindowStatusType.MINIMIZE || status === window.WindowStatusType.UNDEFINED) {
+        try {
+          await mainWin.restore();
+          if (this.mainWindow === mainWin) this.desktopRevealPending = false;
+          return;
+        } catch (error) {
+          hilog.warn(0x0000, TAG, 'desktop restore unavailable: %{public}s', desktopRevealErrorText(error));
+          // 部分设备或窗口管理器不支持 restore：保留待恢复标记，先尽力置顶；回到前台时可再次尝试。
+          try { await mainWin.showWindow(); } catch (fallbackError) {
+            hilog.warn(0x0000, TAG, 'desktop reveal fallback unavailable: %{public}s', desktopRevealErrorText(fallbackError));
+          }
+          return;
+        }
+      }
+      await mainWin.showWindow();
+      if (this.mainWindow === mainWin) this.desktopRevealPending = false;
+    } catch (error) {
+      hilog.warn(0x0000, TAG, 'desktop reveal unavailable: %{public}s', desktopRevealErrorText(error));
+    } finally {
+      this.desktopRevealInFlight = false;
+    }
+  }
+
+  private desktopSystemLanguage(): string {
+    try {
+      return i18n.System.getSystemLanguage().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    } catch (_) {
+      return 'zh';
+    }
   }
 
   /** 卡片开关通过 call 事件落到后台，不拉起界面。 */

@@ -1,3 +1,4 @@
+import { DESKTOP_DEVICE } from '../common/DesktopDevice';
 import { showClashToast } from '../common/ClashPopup';
 // ProxyPage：代理页
 // 功能：模式切换（规则/全局/直连），代理组列表、节点选择、测速、搜索。
@@ -260,7 +261,7 @@ export struct ProxyPage {
           .width('100%')
         }
         .layoutWeight(1)
-        .scrollBar(BarState.Off)
+        .scrollBar(DESKTOP_DEVICE ? BarState.Auto : BarState.Off)
         .align(Alignment.Top)
       }
     }
