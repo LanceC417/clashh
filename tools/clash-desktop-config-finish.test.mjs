@@ -84,12 +84,68 @@ test('structured rules validate target and port, edit, search-source order and m
   assert.throws(()=>rules.replaceDesktopRule(lines,-1,lines[0]),/DUPLICATE/);
   assert.equal(rules.replaceDesktopRule(lines,0,'DOMAIN,b,DIRECT')[0],'DOMAIN,b,DIRECT');
 });
-function draftHarness(){
-  const files=new Map(),handles=new Map();let next=1;let failRename=false;
-  const fileIo={OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4},async access(p){return files.has(p);},async mkdir(p){files.set(p,'');},async stat(p){return {size:Buffer.byteLength(files.get(p))};},async readText(p){return files.get(p);},async open(p){const fd=next++;handles.set(fd,p);return{fd};},async write(fd,text){files.set(handles.get(fd),text);},async fsync(){},async close(){},async rename(a,b){if(failRename)throw Error('storage');files.set(b,files.get(a));files.delete(a);},async unlink(p){files.delete(p);}};
-  const {DesktopConfigDraftStore}=load('desktop/DesktopConfigDraft.ets','DesktopConfigDraftStore',{fileIo,ProfileOperationQueue,util:{TextEncoder:class{encodeInto(s){return Buffer.from(s);}}}});
-  return {store:new DesktopConfigDraftStore({filesDir:'/fixture'}),files,setFail:()=>{failRename=true;}};
+function draftHarness({maxWrite=Infinity,zeroWriteAt=-1,refuseOverwrite=false}={}){
+  const files=new Map(),handles=new Map();let next=1,writes=0;let failRename=false;const fail={};
+  const coded=code=>Object.assign(Error('io '+code),{code});
+  const fileIo={OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4},async access(p){return files.has(p);},async mkdir(p){files.set(p,Buffer.alloc(0));},
+    async stat(p){return {size:files.get(p).length};},async readText(p){if(fail.read===p)throw coded(13900005);if(!files.has(p))throw coded(13900002);return files.get(p).toString('utf8');},
+    async open(p){const fd=next++;handles.set(fd,p);files.set(p,Buffer.alloc(0));return{fd};},
+    async write(fd,data){const bytes=typeof data==='string'?Buffer.from(data):Buffer.from(new Uint8Array(data));
+      const n=writes++===zeroWriteAt?0:Math.min(bytes.length,maxWrite);const p=handles.get(fd);files.set(p,Buffer.concat([files.get(p),bytes.subarray(0,n)]));return n;},
+    async fsync(){},async close(){},
+    async rename(a,b){if(failRename)throw Error('storage');if(refuseOverwrite&&files.has(b))throw coded(13900015);if(fail.renameTo===b)throw Error('disk gone');files.set(b,files.get(a));files.delete(a);},
+    async copyFile(a,b){if(fail.copyTo===b){files.set(b,files.get(a).subarray(0,5));throw Error('copy cut short');}files.set(b,files.get(a));},
+    async unlink(p){if(fail.unlink===p)throw Error('unlink refused');files.delete(p);}};
+  const {DesktopConfigDraftStore}=load('desktop/DesktopConfigDraft.ets','DesktopConfigDraftStore',{fileIo,ProfileOperationQueue,util:{TextEncoder:class{encodeInto(s){return new Uint8Array(Buffer.from(s));}}}});
+  return {store:new DesktopConfigDraftStore({filesDir:'/fixture'}),files,fail,writes:()=>writes,setFail:()=>{failRename=true;}};
 }
+const draftPath='/fixture/desktop-drafts/source-a.json';
+const draftOf=body=>({schema:1,uid:'a',name:'A',body,baseline:'old',savedAt:1});
+test('partial storage writes are continued until the whole draft is on disk',async()=>{
+  const h=draftHarness({maxWrite:7});const value=draftOf('节点: 中文 🚀 '+'x'.repeat(500));
+  await h.store.write('source-a',value);
+  assert.deepEqual(await h.store.read('source-a'),value);assert.ok(h.writes()>50);
+});
+test('a write that stops making progress fails and keeps the previously saved draft',async()=>{
+  const h=draftHarness({maxWrite:40,zeroWriteAt:6});
+  h.files.set(draftPath,Buffer.from(JSON.stringify(draftOf('first'))));
+  await assert.rejects(h.store.write('source-a',draftOf('y'.repeat(900))),/DESKTOP_DRAFT_WRITE_FAILED/);
+  assert.equal((await h.store.read('source-a')).body,'first');assert.equal(h.files.has(draftPath+'.tmp'),false);
+});
+test('a draft whose main file is missing or damaged is recovered from its backup',async()=>{
+  for(const main of [undefined,'','{"schema":1,"uid":"a"',JSON.stringify({...draftOf('x'),schema:9})]){
+    const h=draftHarness();if(main!==undefined)h.files.set(draftPath,Buffer.from(main));
+    h.files.set(draftPath+'.bak',Buffer.from(JSON.stringify(draftOf('recovered'))));
+    assert.equal((await h.store.read('source-a'))?.body,'recovered');
+  }
+});
+test('an intact main draft wins over an old backup and a damaged pair is reported, not hidden',async()=>{
+  const h=draftHarness();h.files.set(draftPath,Buffer.from(JSON.stringify(draftOf('newest'))));
+  h.files.set(draftPath+'.bak',Buffer.from(JSON.stringify(draftOf('older'))));
+  assert.equal((await h.store.read('source-a')).body,'newest');
+  h.fail.read=draftPath;await assert.rejects(h.store.read('source-a'),/13900005/,'a transient read error must not silently return older text');
+  h.fail.read=undefined;h.files.set(draftPath,Buffer.from('{'));h.files.set(draftPath+'.bak',Buffer.from('{'));
+  await assert.rejects(h.store.read('source-a'),/DESKTOP_DRAFT_INVALID/);
+  h.files.delete(draftPath);await assert.rejects(h.store.read('source-a'),/DESKTOP_DRAFT_INVALID/);
+});
+test('interrupted replacement leaves a readable draft and names the storage failure',async()=>{
+  const h=draftHarness({refuseOverwrite:true});await h.store.write('source-a',draftOf('first'));
+  h.fail.renameTo=draftPath;h.fail.copyTo=draftPath;
+  await assert.rejects(h.store.write('source-a',draftOf('second')),/DESKTOP_DRAFT_REPLACE_FAILED: disk gone/);
+  assert.equal((await h.store.read('source-a')).body,'first');
+  // 主文件此时已损坏：下一次替换不得用坏文件覆盖唯一可用的备份。
+  await assert.rejects(h.store.write('source-a',draftOf('third')));
+  assert.equal((await h.store.read('source-a')).body,'first');
+  h.fail.renameTo=undefined;h.fail.copyTo=undefined;await h.store.write('source-a',draftOf('fourth'));
+  assert.equal((await h.store.read('source-a')).body,'fourth');assert.equal(h.files.has(draftPath+'.bak'),false);
+});
+test('discarding a draft also discards its backup so it cannot come back',async()=>{
+  const h=draftHarness();h.files.set(draftPath,Buffer.from(JSON.stringify(draftOf('main'))));
+  h.files.set(draftPath+'.bak',Buffer.from(JSON.stringify(draftOf('backup'))));
+  await h.store.remove('source-a');assert.equal(await h.store.read('source-a'),undefined);
+  h.files.set(draftPath+'.bak',Buffer.from(JSON.stringify(draftOf('backup'))));
+  await h.store.remove('source-a');assert.equal(await h.store.read('source-a'),undefined);
+});
 test('drafts survive new service instance, validate identity, and failed replacement preserves saved draft',async()=>{
   const h=draftHarness();const value={schema:1,uid:'a',name:'A',body:'private-yaml',baseline:'old',savedAt:1};
   await h.store.write('source-a',value);assert.deepEqual(await h.store.read('source-a'),value);
