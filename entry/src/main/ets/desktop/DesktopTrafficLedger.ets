@@ -760,6 +760,8 @@ export class DesktopTrafficLedgerService {
   private dirtyNames: Set<string> = new Set<string>();
   private removedBucketIds: Set<string> = new Set<string>();
   private quotaExhausted: boolean = false;
+  // 以源桶对象为键缓存只读副本；桶被改动时删除对应项，整本替换时旧键自然失配并在下次快照清除。
+  private bucketCopies: Map<TrafficBucket, TrafficBucket> = new Map<TrafficBucket, TrafficBucket>();
   private pendingSamples: TrafficStoreSampleRow[] = [];
   private coreListener: (snap: DesktopCoreSnapshot) => void = (snap: DesktopCoreSnapshot): void => { this.onCore(snap); };
 
@@ -768,12 +770,30 @@ export class DesktopTrafficLedgerService {
     return DesktopTrafficLedgerService.shared;
   }
 
+  /** 供界面读取的快照：历史桶极少变化，只复制改动过的桶。返回值为只读，不得修改。 */
+  private snapshotDocument(): DesktopTrafficDocument {
+    const copies: Map<TrafficBucket, TrafficBucket> = new Map<TrafficBucket, TrafficBucket>();
+    const reuse = (source: TrafficBucket): TrafficBucket => {
+      const copy: TrafficBucket = this.bucketCopies.get(source) ?? copyBucket(source);
+      copies.set(source, copy);
+      return copy;
+    };
+    const names: Record<string, string> = {};
+    for (const k of Object.keys(this.doc.profileNames)) names[k] = this.doc.profileNames[k];
+    const snapshot: DesktopTrafficDocument = {
+      v: this.doc.v, anchorAt: this.doc.anchorAt, lastSyncAt: this.doc.lastSyncAt,
+      hourly: this.doc.hourly.map(reuse), daily: this.doc.daily.map(reuse), profileNames: names
+    };
+    this.bucketCopies = copies;
+    return snapshot;
+  }
+
   state(): DesktopTrafficState {
     return {
       loaded: this.loaded, loading: this.loading, sampling: this.sampling,
       coreKind: this.coreKind, corePhase: this.corePhase, coreError: this.coreError,
       lastSampleError: this.lastSampleError, historyError: this.historyError, storageError: this.storageError,
-      storageNotice: this.storageNotice, doc: trafficCloneDocument(this.doc), revision: this.revision
+      storageNotice: this.storageNotice, doc: this.snapshotDocument(), revision: this.revision
     };
   }
 
@@ -789,6 +809,7 @@ export class DesktopTrafficLedgerService {
 
   private publish(): void {
     this.revision += 1;
+    if (this.listeners.length === 0) return;
     const state: DesktopTrafficState = this.state();
     for (const fn of this.listeners) fn(state);
   }
@@ -1261,6 +1282,7 @@ export class DesktopTrafficLedgerService {
         this.dirtyBuckets.delete(hourId);
         this.removedBucketIds.add(hourId);
         this.dirtyBuckets.set(trafficBucketId(TRAFFIC_GRANULARITY_DAILY, day), target);
+        this.bucketCopies.delete(target);
         changed = true;
       } else {
         remain.push(b);
@@ -1431,6 +1453,7 @@ export class DesktopTrafficLedgerService {
       this.doc.hourly.sort((a: TrafficBucket, b: TrafficBucket): number => a.start - b.start);
       this.rollOldBuckets(now);
       this.dirtyBuckets.set(trafficBucketId(TRAFFIC_GRANULARITY_HOURLY, hourStart), bucket);
+      this.bucketCopies.delete(bucket);
       this.pendingSamples.push(this.makeSampleRow(core, rawUp, rawDown, deltaUp, deltaDown,
         creditedNamedUp, creditedNamedDown, trafficBucketId(TRAFFIC_GRANULARITY_HOURLY, hourStart), now));
     }

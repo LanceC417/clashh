@@ -1272,3 +1272,35 @@ test('same-session TUN settings reload preserves ledger anchor, true new connect
   service.applySample({...core,startedAt:6000},70,100,[],[],'');
   assert.equal(env.api.trafficRangeTotals(service.state().doc,0,Number.MAX_SAFE_INTEGER).download,30);
 });
+
+test('publishing without an open traffic page never copies the ledger', async () => {
+  const env = createLedgerHarness();
+  const service = await loadService(env);
+  const core = activeCore();
+  let reads = 0;
+  service.applySample(core, 0, 0, [], [], '');
+  const hourly = service.doc.hourly;
+  service.doc.hourly = new Proxy(hourly, { get(target, key) { if (key === 'map') reads += 1; return Reflect.get(target, key); } });
+  service.publish();
+  assert.equal(reads, 0);
+});
+
+test('state snapshots copy only changed buckets and never expose the live ledger', async () => {
+  const env = createLedgerHarness();
+  const service = await loadService(env);
+  service.doc = sampleLedgerDoc();
+  const core = activeCore();
+  service.applySample(core, 0, 0, [], [], '');
+  service.applySample(core, 10, 20, [], [], '');
+  const before = service.state().doc;
+  service.applySample(core, 15, 30, [], [], '');
+  const after = service.state().doc;
+  const last = after.hourly.length - 1;
+  assert.equal(before.hourly[last].upload, 10, 'published snapshots stay immutable');
+  assert.equal(after.hourly[last].upload, 15);
+  assert.notEqual(after.hourly[last], service.doc.hourly[last]);
+  const rows = [...before.hourly, ...before.daily];
+  const same = [...after.hourly, ...after.daily].filter(row => rows.includes(row));
+  assert.equal(same.length, rows.length - 1, 'unchanged history is reused');
+  assert.deepEqual(cleanDocument(after), cleanDocument(service.doc));
+});
