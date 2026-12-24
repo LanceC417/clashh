@@ -63,13 +63,13 @@ export struct ProxyPage {
     } else {
       // 离开代理页就停止轮询/重绘；回来时由 refresh 重新对齐。
       this.stopDelayTicker();
-      this.vm.stopPolling();
+      this.vm.cancelDelayTests();
     }
   }
 
   aboutToDisappear(): void {
     this.stopDelayTicker();
-    this.vm.stopPolling();
+    this.vm.cancelDelayTests();
   }
 
   private startDelayTicker(): void {
@@ -166,13 +166,14 @@ export struct ProxyPage {
     if (display.state === 'timeout') {
       return I18n.t('home_delay_timeout');
     }
+    if (display.state === 'error') return I18n.t('home_delay_failed');
     return '--';
   }
 
   /** 测速结果着色：只有“新鲜”的结果才用阈值色，旧结果/未知一律弱化。 */
   delayColor(name: string): ResourceColor {
     const display: DelayDisplay = this.vm.delayDisplay(name, this.delayNow);
-    if (display.state === 'timeout') return $r('app.color.error');
+    if (display.state === 'timeout' || display.state === 'error') return $r('app.color.error');
     if (display.state !== 'fresh') return $r('sys.color.font_tertiary');
     if (display.value <= DELAY_GOOD_MS) return $r('app.color.success');
     if (display.value <= DELAY_FAIR_MS) return $r('app.color.warning');

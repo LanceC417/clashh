@@ -21,6 +21,17 @@ export interface HomeProxyListRow {
   last: boolean;
 }
 
+interface DisplayGroup {
+  group: string;
+  current: string;
+  route?: GroupRoute;
+}
+
+interface DisplaySnapshot {
+  mode: string;
+  groups: DisplayGroup[];
+}
+
 function row(kind: string, group: string = '', name: string = ''): HomeProxyListRow {
   return {
     id: JSON.stringify([kind, group, name]), revision: 0, kind, group, name,
@@ -50,6 +61,37 @@ export class HomeProxyListDataSource implements IDataSource {
   }
   unregisterDataChangeListener(listener: DataChangeListener): void {
     this.listeners = this.listeners.filter((item: DataChangeListener) => item !== listener);
+  }
+
+  // Only collapsed group labels and routes. Never persist node details or delay history.
+  snapshot(mode: string): string {
+    const groups: DisplayGroup[] = [];
+    for (const item of this.rows) {
+      if (item.kind === 'group') groups.push({ group: item.group, current: item.current, route: item.route });
+    }
+    const snapshot: DisplaySnapshot = { mode, groups };
+    return JSON.stringify(snapshot);
+  }
+
+  preview(body: string): string {
+    const snapshot = JSON.parse(body) as DisplaySnapshot;
+    if (!['rule', 'global'].includes(snapshot.mode) || !Array.isArray(snapshot.groups) ||
+      !snapshot.groups.length || snapshot.groups.length > 2048) return '';
+    const next = this.rows.slice(0, 3);
+    for (const item of snapshot.groups) {
+      if (typeof item.group !== 'string' || typeof item.current !== 'string' ||
+        typeof item.route?.exit !== 'string') return '';
+      const header = row('group', item.group);
+      header.name = item.group;
+      header.current = item.current;
+      header.route = item.route;
+      header.first = next.length === 3;
+      header.last = next.length === snapshot.groups.length + 2;
+      next.push(header);
+    }
+    this.rows = next;
+    for (const listener of this.listeners) listener.onDataReloaded();
+    return snapshot.mode;
   }
 
   update(groups: ProxyGroup[], proxies: Record<string, Proxy>, expanded: Set<string>, testingGroup: string,

@@ -273,18 +273,18 @@ export struct HomePage {
       await this.vm.refreshNow();
     } catch (e) {
       // 配置仍在操作时连接尚未启动。只给临时提示，避免留下错误的授权引导。
-      const reason = (e as Error).message;
+      const reason = (e as Error)?.message || I18n.t('common_try_again');
       if (reason === I18n.t('subscription_operation_busy') || reason === I18n.t('vpn_busy')) {
         if (!automatic) this.toast(reason);
         return;
       }
       if (!automatic) {
-        const safe = sanitizeLogPayload((e as Error).message || I18n.t('common_try_again'));
+        const safe = sanitizeLogPayload(reason);
         const detail: string = safe.split('\n')[0].trim().substring(0, 100);
         this.connectError = I18n.t('home_connect_failed', detail);
         this.toast(this.connectError);
       } else {
-        console.error('[HomePage] 自动恢复失败: ' + (e as Error).message);
+        console.error('[HomePage] 自动恢复失败: ' + reason);
       }
       // 只在系统明确确认网卡消失时发布断开；同时作废开始于清理前的旧轮询，防止闪回已连接。
       if ((await isOwnVpnActive()) === false) this.vm.confirmStopped();

@@ -233,8 +233,15 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   服务端不再重载配置，避免一次连接流程解析两遍配置。
 - `SetSystemDns`：只接受字符串。
 - `SetLogObserver`：注册后每条日志以 `key=0`、`method=22` 推送，`result` 为 `LogInfo` JSON。
-- `HealthCheckBatch`：`namesJson` 是节点名数组的 JSON 字符串；服务端每批 8 个节点并发测速，
-  返回各节点 `asyncTestDelay` 结果的 JSON 数组。
+- `HealthCheck`：发布路径的手机/平板界面采用独立单节点 RPC、共享最多 6 个同时在途的请求；
+  只有取得执行名额后才开始计算 8 秒 RPC 时限（内核仍为 5 秒），完成一个即显示一个，
+  不测试 REJECT/REJECT-DROP，配置切换或离开页面作废旧结果与待执行任务。默认 URL 是
+  `https://www.gstatic.com/generate_204`（同一测试服务，HTTPS 避免部分 HTTP 拦截与重复 HEAD 问题）。
+  返回字段保留 `delay`，新增 `failure`、`elapsedMs` 和 `phase`；成功以实测正毫秒数返回，真正超时与 DNS、TLS、拨号、EOF、其他错误分别分类。
+  兼容旧内核的 -1；RPC/格式异常独立显示测试失败，不伪造节点超时。日志只记录分类、阶段和耗时，不包含节点、目标地址或凭据。
+  未连接 VPN 时，显式测速会按需加载当前配置的预览内核，不建立 TUN；测速期间延后自动释放，结束后仍允许空闲清理。
+- `HealthCheckBatch`：兼容保留的整批 RPC，`namesJson` 是节点名数组的 JSON 字符串；服务端每批 8 个节点并发测速，
+  返回各节点 `asyncTestDelay` 结果的 JSON 数组；新手机/平板界面不再使用单个长时限批量请求。
 - 未实现的方法（7、8、17、18、28、29、31）统一返回 `暂不支持的 RPC 方法: <method>`。
 
 ### 2.7 Go 侧 IPC 说明

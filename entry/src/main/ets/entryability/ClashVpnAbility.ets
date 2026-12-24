@@ -6,7 +6,7 @@ import { Want, common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sanitizeSubscriptionConfig } from '../utils/ConfigSanitizer';
-import { parseConfigContentAsync } from '../service/ProfileInput';
+import { parseProfileCached } from '../service/ProfileCache';
 import {
   defaultDnsConfig, defaultTunConfig, normalizeSnifferConfig, withDefaults
 } from '../utils/ConfigDefaults';
@@ -65,7 +65,8 @@ const stopLog: () => void = Native.stopLog;
 console.info('[NativeBridge] NAPI 导出数量: ' + Object.keys(Native).length.toString());
 
 const TAG = 'ClashVpnAbility';
-const DEFAULT_TEST_URL = 'http://www.gstatic.com/generate_204';
+// Mihomo warns that HTTP test URLs may be intercepted or fail repeated HEAD requests.
+const DEFAULT_TEST_URL = 'https://www.gstatic.com/generate_204';
 
 interface ChangeProxyRequest {
   'group-name': string;
@@ -105,6 +106,7 @@ function optionsSignature(state: OptionState): string {
 
 /** QueryProxyGroup 响应：ClashBox 内核返回裸代理表，这里包装出真实模式。 */
 interface ProxiesEnvelope {
+  profileCacheKey: string;
   matchTarget: string;
   proxies: Record<string, Object>;
   mode: string;
@@ -338,6 +340,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
   private loadedOptionsSig: string = '';
   /** 内核当前实际生效的代理模式，供 UI 展示，避免把默认值误当成真实值。 */
   private currentMode: string = '';
+  private profileCacheKey: string = '';
   private matchTarget: string = '';
 
   constructor(context: common.Context) {
@@ -660,9 +663,10 @@ class ClashVpnServiceImpl extends ClashVpnService {
       const parsed = JSON.parse(raw) as Record<string, Object>;
       if (parsed['proxies'] !== undefined) {
         parsed['matchTarget'] = this.matchTarget;
+        parsed['profileCacheKey'] = this.profileCacheKey;
         return JSON.stringify(parsed);
       }
-      return JSON.stringify({ proxies: parsed, matchTarget: this.matchTarget, mode: this.currentMode || 'rule' } as ProxiesEnvelope);
+      return JSON.stringify({ proxies: parsed, profileCacheKey: this.profileCacheKey, matchTarget: this.matchTarget, mode: this.currentMode || 'rule' } as ProxiesEnvelope);
     } catch (error) {
       console.warn(TAG, '包装代理列表失败: ' + (error as Error).message);
       return raw;
@@ -891,9 +895,13 @@ class ClashVpnServiceImpl extends ClashVpnService {
       throw new Error(I18n.t('vpn_profile_content_empty'));
     }
 
+    let profileKey = '';
     let rawConfig: Record<string, Object | undefined>;
     try {
-      rawConfig = await parseConfigContentAsync(yamlContent);
+      const parsed = await parseProfileCached(this.context.cacheDir, profileId, yamlContent);
+      rawConfig = parsed.config;
+      profileKey = parsed.key;
+      lap(parsed.hit ? 'cacheHit' : 'cacheMiss');
     } catch (error) {
       // 不把 yaml 解析器原文带出去：它可能包含出错行中的节点 password/uuid/server。
       throw new Error(I18n.t('vpn_profile_yaml_parse_failed'));
@@ -901,7 +909,6 @@ class ClashVpnServiceImpl extends ClashVpnService {
     if (!rawConfig || typeof rawConfig !== 'object') {
       throw new Error(I18n.t('vpn_profile_invalid_yaml'));
     }
-    lap('parseYaml');
     sanitizeSubscriptionConfig(rawConfig, this.optionState.mixedPort ?? 0);
     // 参考内核并不导出 setState，运行参数应在加载配置时合并，
     // 避免 VPN 扩展因引用不存在的 NAPI 函数而整个加载失败。
@@ -999,7 +1006,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
       this.monthlySwitchingProfile = true;
     }
     try {
-      return await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile, rawConfig['rules']);
+      const result = await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile, rawConfig['rules']);
+      this.profileCacheKey = profileKey;
+      return result;
     } finally {
       this.monthlySwitchingProfile = false;
       if (changingProfile) {
@@ -1115,11 +1124,25 @@ class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private async testDelay(proxyName: string): Promise<string> {
-    return asyncTestDelay(JSON.stringify({
+    const raw = await asyncTestDelay(JSON.stringify({
       'proxy-name': proxyName,
       timeout: 5000,
       'test-url': DEFAULT_TEST_URL
     } as DelayRequest));
+    try {
+      const result = JSON.parse(raw) as Record<string, Object>;
+      const reported = result['failure'];
+      const categories: string[] = ['ok', 'timeout', 'dns', 'tls', 'dial', 'eof', 'other', 'cancelled', 'invalid', 'missing'];
+      const category = typeof reported === 'string' && categories.includes(reported) ? reported : 'legacy';
+      const elapsed = typeof result['elapsedMs'] === 'number' ? result['elapsedMs'] as number : -1;
+      const stage = result['phase'];
+      const phases: string[] = ['proxy-dial', 'http-connect', 'tls-handshake', 'http-write', 'http-response', 'http-response-started', 'complete'];
+      const phase = typeof stage === 'string' && phases.includes(stage) ? stage : 'unknown';
+      hilog.info(0xD001, 'ClashHDelayProbe', 'result=%{public}s elapsed=%{public}dms phase=%{public}s', category, elapsed, phase);
+    } catch (_) {
+      hilog.warn(0xD001, 'ClashHDelayProbe', 'malformed probe response');
+    }
+    return raw;
   }
 
   private async testDelayBatch(request: RpcRequest): Promise<string> {

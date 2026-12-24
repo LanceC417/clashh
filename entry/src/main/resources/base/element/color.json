@@ -32,6 +32,13 @@
     { "name": "card_sheen_mid", "value": "#0FFFFFFF" },
     { "name": "card_sheen_end", "value": "#00FFFFFF" },
     { "name": "card_glass_border", "value": "#99FFFFFF" },
-    { "name": "card_rocket_off_bg", "value": "#14000000" }
+    { "name": "card_rocket_off_bg", "value": "#14000000" },
+    {"name": "privacy_bg", "value": "#F5F6F7"},
+    {"name": "privacy_panel", "value": "#FFFFFF"},
+    {"name": "privacy_text", "value": "#19191C"},
+    {"name": "privacy_secondary", "value": "#51545B"},
+    {"name": "privacy_action", "value": "#3265D4"},
+    {"name": "privacy_on_action", "value": "#FFFFFF"},
+    {"name": "privacy_outline", "value": "#E7E9ED"}
   ]
 }

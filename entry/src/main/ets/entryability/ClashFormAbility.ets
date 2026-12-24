@@ -1,3 +1,4 @@
+import { hasAcceptedPrivacy } from '../common/FirstLaunchPrivacy';
 // ClashFormAbility：桌面服务卡片提供方
 //
 // 卡片 UI 在 FRS 进程，本 Ability 在提供方进程，二者只能靠 FormBindingData 通信。
@@ -29,6 +30,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
     hilog.info(0x0000, TAG, '添加卡片 formId=%{public}s dimension=%{public}s', formId, dimension);
 
     const initial = initialSnapshot(formId, dimension, textColor);
+    if (!hasAcceptedPrivacy(this.context)) return buildBindingData(initial);
     // onAddForm 必须同步返回；先落反色颜色，再异步补齐真实状态。
     void (async (): Promise<void> => {
       await new CardInverseColorStore(this.context).write(textColor);
@@ -45,6 +47,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
    * 统一全量刷新，由 getPublishedRunningFormInfos 给出每张卡片的真实规格。
    */
   onUpdateForm(formId: string, wantParams?: Record<string, Object>): void {
+    if (!hasAcceptedPrivacy(this.context)) return;
     hilog.info(0x0000, TAG, '更新卡片 formId=%{public}s', formId);
     void (async (): Promise<void> => {
       // 系统刷新（如壁纸变化）会重新下发反色颜色，缓存后供全量回刷复用。
@@ -64,6 +67,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
    * App 进程被硬杀之后依然有效，是卡片能脱离应用进程对账真实 VPN 状态的关键。
    */
   onFormEvent(formId: string, message: string): void {
+    if (!hasAcceptedPrivacy(this.context)) return;
     hilog.info(0x0000, TAG, '收到卡片事件 formId=%{public}s message=%{public}s', formId, message);
     void refreshAllForms(this.context, false).catch((error: Error) => {
       hilog.warn(0x0000, TAG, '刷新卡片失败: %{public}s', error.message);
@@ -72,6 +76,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
 
   /** API 20：用户在桌面改变卡片尺寸时，按新规格立即重发数据。 */
   onSizeChanged(formId: string, newDimension: formInfo.FormDimension, newRect: formInfo.Rect): void {
+    if (!hasAcceptedPrivacy(this.context)) return;
     const dimension = dimensionFromValue(newDimension);
     hilog.info(0x0000, TAG, '卡片尺寸变更 formId=%{public}s dimension=%{public}s', formId, dimension);
     void pushToForm(this.context, formId, dimension, false).catch((error: Error) => {
@@ -81,6 +86,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
 
   /** API 20：卡片被移动到其他桌面页/容器时同步一次状态。 */
   onFormLocationChanged(formId: string, newFormLocation: formInfo.FormLocation): void {
+    if (!hasAcceptedPrivacy(this.context)) return;
     hilog.info(0x0000, TAG, '卡片位置变更 formId=%{public}s', formId);
     void refreshAllForms(this.context, false).catch((error: Error) => {
       hilog.warn(0x0000, TAG, '位置变更后刷新失败: %{public}s', error.message);
@@ -88,6 +94,7 @@ export default class ClashFormAbility extends FormExtensionAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    if (!hasAcceptedPrivacy(this.context)) return;
     hilog.info(0x0000, TAG, '系统配置变更，刷新全部卡片');
     void refreshAllForms(this.context, false).catch((error: Error) => {
       hilog.warn(0x0000, TAG, '配置变更后刷新失败: %{public}s', error.message);

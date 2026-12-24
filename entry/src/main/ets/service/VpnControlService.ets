@@ -16,7 +16,7 @@ import { isOwnVpnActive } from './VpnNetworkStatus';
 import { resetWarmUp } from './CoreSession';
 import { VpnConnectGate, waitForNetworkEvidence } from './VpnPresence';
 import { isProfileRestoreInProgress } from './BackupRestoreGate';
-import { acquireConnectionLease, tryAcquireProfileLease, releaseProfileLease } from './ProfileOperationLease';
+import { acquireConnectionLease, tryAcquireProfileLease, releaseProfileLease, hasActiveDelayProbes } from './ProfileOperationLease';
 
 const TAG = 'VpnControlService';
 const VPN_CONSENT_DEADLINE_MS = 30000;
@@ -156,7 +156,7 @@ export class VpnControlService {
         } catch (startError) {
           // 扩展可能还在「断开后保留窗口」里活着，重复拉起会报错；连 Socket 会告诉我们真实状态。
           hilog.warn(0x0000, TAG, '拉起 VPN 扩展返回异常（可能是保留窗口内重复拉起）: %{public}s',
-            (startError as Error).message);
+            (startError as Error)?.message || I18n.t('config_unknown_error'));
         }
         if (!extensionTimely) {
           // 截止时间只约束「等待」本身：用户晚一点授权时，系统仍可能把扩展拉起来。
@@ -194,14 +194,25 @@ export class VpnControlService {
       // 未取得配置租约时没有改运行时、连接意图或网络；不清理另一正在操作的内核。
       if (operationToken === 0) throw error as Error;
       lap('failed');
-      await runVpnStepBeforeDeadline(() => client.disconnect(), VPN_FAILURE_CLEANUP_MS);
-      await backgroundKeeper.stop(context);
+      // 系统 API 可能以空值拒绝。清理失败不能覆盖原始错误或跳过连接意图回滚。
+      try {
+        await runVpnStepBeforeDeadline(() => client.disconnect(), VPN_FAILURE_CLEANUP_MS);
+      } catch (disconnectError) {
+        hilog.warn(0x0000, TAG, '启动失败后断开内核连接异常: %{public}s',
+          (disconnectError as Error)?.message || I18n.t('config_unknown_error'));
+      }
+      try {
+        await backgroundKeeper.stop(context);
+      } catch (keeperError) {
+        hilog.warn(0x0000, TAG, '启动失败后停止后台任务异常: %{public}s',
+          (keeperError as Error)?.message || I18n.t('config_unknown_error'));
+      }
       try {
         await runVpnStepBeforeDeadline(
           () => vpnExtension.stopVpnExtensionAbility(VpnControlService.vpnWant(context, false)),
           VPN_FAILURE_CLEANUP_MS);
       } catch (stopError) {
-        hilog.warn(0x0000, TAG, '启动失败后的清理未完成: %{public}s', (stopError as Error).message);
+        hilog.warn(0x0000, TAG, '启动失败后的清理未完成: %{public}s', (stopError as Error)?.message || I18n.t('config_unknown_error'));
       }
       resetWarmUp();
       // 失败的 StartClash 可能已短暂创建系统网卡；等销毁对齐再让首页结束 loading。
@@ -211,7 +222,7 @@ export class VpnControlService {
         try {
           await new VpnSessionStore(context).write({ desired: false, profileId: '' });
         } catch (sessionError) {
-          hilog.warn(0x0000, TAG, '回滚连接意图失败: %{public}s', (sessionError as Error).message);
+          hilog.warn(0x0000, TAG, '回滚连接意图失败: %{public}s', (sessionError as Error)?.message || I18n.t('config_unknown_error'));
         }
       }
       // ArkTS 的 throw 只接受 Error 类型，catch 到的值需显式收窄。
@@ -232,6 +243,10 @@ export class VpnControlService {
    * 表现为「放着放着 VPN 自己断了」。必须显式判 === false。
    */
   static async releaseWarmCore(context: common.UIAbilityContext, reason: string): Promise<void> {
+    if (hasActiveDelayProbes()) {
+      VpnControlService.scheduleCoreRelease(context);
+      return;
+    }
     // 更新、预览和救援可能使用内核；释放也持有同一租约，避免交叉销毁。
     const operationToken = tryAcquireProfileLease();
     if (operationToken === 0) {
@@ -259,6 +274,11 @@ export class VpnControlService {
         // 用户意图仍是连接（可能正在自动恢复），不能主动销毁扩展。
         return;
       }
+      // A run may have begun while the platform/intent reads above were pending.
+      if (hasActiveDelayProbes()) {
+        VpnControlService.scheduleCoreRelease(context);
+        return;
+      }
       // 预热结束时才关闭控制通道，避免短时间内反复重建同一扩展的 LocalSocket。
       // disconnect 同步作废旧连接，平台 close 晚到不应一直挡住下一次连接。
       await runVpnStepBeforeDeadline(() => ClashClient.getInstance().disconnect(), RELEASE_HANDOVER_TIMEOUT_MS);
@@ -266,7 +286,7 @@ export class VpnControlService {
       released = true;
       hilog.info(0x0000, TAG, '[timing] 释放预热内核（%{public}s）', reason);
     } catch (error) {
-      hilog.warn(0x0000, TAG, '释放预热内核失败: %{public}s', (error as Error).message);
+      hilog.warn(0x0000, TAG, '释放预热内核失败: %{public}s', (error as Error)?.message || I18n.t('config_unknown_error'));
     } finally {
       // 只有真正销毁成功才作废预热状态；释放门在这里幂等收尾。
       connectGate.finishRelease();
@@ -398,7 +418,7 @@ export class VpnControlService {
       }, timeoutMs);
     });
     const work = task.then(() => true).catch((error: Error) => {
-      warnings.push(I18n.t('vpn_step_failed', label, error.message));
+      warnings.push(I18n.t('vpn_step_failed', label, error?.message || I18n.t('config_unknown_error')));
       return false;
     });
     const done = await Promise.race([work, timeout]);
@@ -437,7 +457,7 @@ export class VpnControlService {
         await client.connect(context);
         return;
       } catch (error) {
-        lastMessage = (error as Error).message;
+        lastMessage = (error as Error)?.message || I18n.t('config_unknown_error');
         await new Promise<void>((resolve: () => void) => setTimeout(resolve, CORE_CONNECT_DELAY_MS));
       }
     }

@@ -281,12 +281,12 @@ func handleChangeProxy(data string, fn func(string)) {
 func handleAsyncTestDelay(data string, fn func(string)) {
 	var params TestDelayParams
 	if err := json.Unmarshal([]byte(data), &params); err != nil {
-		fn(delayResult(-1))
+		fn(detailedProbeResult(-1, "invalid", 0))
 		return
 	}
 	proxy := tunnel.Proxies()[params.ProxyName]
 	if proxy == nil {
-		fn(delayResult(-1))
+		fn(detailedProbeResult(-1, "missing", 0))
 		return
 	}
 	url := params.TestUrl
@@ -304,12 +304,10 @@ func handleAsyncTestDelay(data string, fn func(string)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		delay, err := proxy.URLTest(ctx, url, nil)
-		if err != nil {
-			fn(delayResult(-1))
-			return
-		}
-		fn(delayResult(int(delay)))
+		start := time.Now()
+		trace := new(probeTrace)
+		delay, err := proxy.URLTest(trace.context(ctx), url, nil)
+		fn(detailedProbeResult(int(delay), probeFailure(err), time.Since(start), trace.phase()))
 	}()
 }
 

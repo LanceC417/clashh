@@ -64,3 +64,12 @@ export async function waitForPreviewReadLease(isCurrent: () => boolean,
   }
   return 0;
 }
+
+// A delay run may outlive the 20-second offline warm-core window. Unlike the
+// exclusive profile mutation lease, a probe-use guard does not block connecting
+// or switching profiles; it only prevents idle cleanup from destroying the core.
+let delayProbeUsers: number = 0;
+
+export function beginDelayProbeUse(): void { delayProbeUsers++; }
+export function endDelayProbeUse(): void { delayProbeUsers = Math.max(0, delayProbeUsers - 1); }
+export function hasActiveDelayProbes(): boolean { return delayProbeUsers > 0; }

@@ -1,3 +1,4 @@
+import { readProxyDisplay, saveProxyDisplay } from '../service/ProfileCache';
 import { showClashToast } from '../common/ClashPopup';
 // HomeProxySection：首页代理区
 // 复用 ProxyViewModel（与原代理页同一套逻辑，不另起状态）：
@@ -67,7 +68,41 @@ export struct HomeProxySection {
   @State mode: string = 'rule';
   @State private switching: boolean = false;
 
+  @State private showingSnapshot: boolean = false;
+  @StorageProp('ClashH.profileChangeEpoch') @Watch('clearPreview') profileEpoch: number = 0;
+  private snapshotEpoch: number = 0;
+  private lastSnapshot: string = '';
+  private appearedAt: number = 0;
+  private loggedLive: boolean = false;
+
+  private clearPreview(): void {
+    this.snapshotEpoch++;
+    if (this.showingSnapshot) {
+      this.showingSnapshot = false;
+      this.syncViewState();
+    }
+  }
+
+  private async showPreview(): Promise<void> {
+    const epoch = ++this.snapshotEpoch;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const body = await readProxyDisplay(context);
+      if (!body || epoch !== this.snapshotEpoch || this.vm.groups.length || this.vm.error || this.vm.waitingForCore) return;
+      const mode = this.rows.preview(body);
+      if (!mode) return;
+      this.mode = mode;
+      this.showingSnapshot = true;
+      this.groupCount = this.rows.totalCount() - 3;
+      console.info('[HomeProxy] snapshot +' + (Date.now() - this.appearedAt) + 'ms');
+    } catch (_) {
+      // Unavailable snapshots never block a live refresh.
+    }
+  }
+
   aboutToAppear(): void {
+    this.appearedAt = Date.now();
+    void this.showPreview();
     this.vm.onChange = () => {
       this.syncViewState();
     };
@@ -80,15 +115,16 @@ export struct HomeProxySection {
     if (this.active) {
       this.refresh();
     } else {
-      // 离开首页时停止测速轮询，并作废尚在等待租约的预览刷新。
+      // 离开首页时取消未执行的测速，并作废尚在等待租约的预览刷新。
       this.vm.cancelRefresh();
-      this.vm.stopPolling();
+      this.vm.cancelDelayTests();
     }
   }
 
   aboutToDisappear(): void {
+    this.snapshotEpoch++;
     this.vm.cancelRefresh();
-    this.vm.stopPolling();
+    this.vm.cancelDelayTests();
   }
 
   private refresh(): void {
@@ -126,6 +162,11 @@ export struct HomeProxySection {
     this.error = this.vm.error;
     this.waitingForCore = this.vm.waitingForCore;
     this.hasProfile = this.vm.hasProfile;
+    // While the core is loading, only the list may use the snapshot. Do not
+    // publish stale exits to notifications or IP checks.
+    if (this.showingSnapshot && this.vm.loading && !this.vm.groups.length) return;
+    if (this.vm.groups.length || !this.vm.loading) this.snapshotEpoch++;
+    this.showingSnapshot = false;
     if (this.pinKey !== this.vm.profileKey) {
       this.pinKey = this.vm.profileKey;
       this.pin = '';
@@ -147,6 +188,19 @@ export struct HomeProxySection {
     const now = Date.now();
     this.rows.update(plan.groups, this.vm.proxies, this.vm.expanded, this.vm.testingGroup,
       (name: string) => this.vm.delayDisplay(name, now), plan.routes);
+    if (this.vm.groups.length && !this.loggedLive) {
+      this.loggedLive = true;
+      console.info('[HomeProxy] live +' + (Date.now() - this.appearedAt) + 'ms');
+    }
+    if (this.vm.profileCacheKey && this.vm.groups.length && !this.error) {
+      const body = this.rows.snapshot(this.mode);
+      const stamp = this.vm.profileCacheKey + body;
+      if (stamp !== this.lastSnapshot) {
+        this.lastSnapshot = stamp;
+        const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        saveProxyDisplay(ctx.cacheDir, this.vm.profileCacheKey, body);
+      }
+    }
   }
 
   private testGroup(name: string): void {
@@ -193,6 +247,7 @@ export struct HomeProxySection {
   private delayText(row: HomeProxyListRow): string {
     if (row.delayState === 'unknown') return '--';
     if (row.delayState === 'timeout') return this.getStr('app.string.home_delay_timeout');
+    if (row.delayState === 'error') return this.getStr('app.string.home_delay_failed');
     return row.delay + 'ms' + (row.delayState === 'stale' ? this.getStr('app.string.home_delay_stale') : '');
   }
 
@@ -268,6 +323,7 @@ export struct HomeProxySection {
           }
         }
         .width('100%')
+        .enabled(!this.showingSnapshot || row.kind === 'intro' || row.kind === 'overview')
         .padding({ top: row.kind === 'overview' ? this.topInset : 0,
           bottom: row.kind === 'overview' ? 12 : (row.kind === 'mode' ? 10 : 0) })
         .backgroundColor(row.kind === 'overview' || row.kind === 'mode' ? Color.Transparent :
@@ -316,7 +372,10 @@ export struct HomeProxySection {
       .onClick(() => this.onGoConfig())
 
       Divider().color($r('sys.color.comp_divider')).strokeWidth(1)
-      if (this.loading || !this.active || this.switching) {
+      if (this.showingSnapshot) {
+        Text($r('app.string.proxy_cached_preview'))
+          .fontSize(12).fontColor($r('sys.color.font_secondary')).padding(10)
+      } else if (this.loading || !this.active || this.switching) {
         Row({ space: 10 }) {
           LoadingProgress().width(20).height(20)
           Text($r('app.string.home_proxy_loading'))
@@ -521,7 +580,7 @@ export struct HomeProxySection {
     if (state === 'unknown' || state === 'stale') {
       return $r('sys.color.font_secondary');
     }
-    if (state === 'timeout') {
+    if (state === 'timeout' || state === 'error') {
       return $r('app.color.error');
     }
     const delay = row.delay;

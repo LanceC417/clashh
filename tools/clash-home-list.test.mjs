@@ -77,3 +77,22 @@ test('switching subscriptions discards old node identities and preserves final c
   assert.equal(f.data.getData(4).name, 'Different node');
   assert.equal(f.data.getData(4).last, true);
 });
+
+test('startup snapshot keeps only collapsed group routes and live data replaces it',()=>{
+  const f=fixture(2);
+  const route={main:true,pinned:true,canPin:true,follows:false,followers:3,exit:'SG',dynamic:false};
+  const group={name:'Main',all:['SG','hidden-node'],now:'SG',type:'Selector'};
+  f.data.update([group],{},new Set(['Main']),'Main',()=>({state:'fresh',value:12345}),new Map([['Main',route]]));
+  const body=f.data.snapshot('rule');
+  assert.doesNotMatch(body,/hidden-node|12345/);
+  const cold=new DataSource();
+  assert.equal(cold.preview(body),'rule');
+  assert.equal(cold.totalCount(),4);
+  assert.equal(cold.getData(3).expanded,false);
+  assert.equal(cold.getData(3).testing,false);
+  assert.equal(cold.getData(3).route.followers,3);
+  cold.update([{...group,now:'HK'}],{},new Set(),'',()=>{});
+  assert.equal(cold.getData(3).current,'HK');
+  assert.equal(cold.preview('{"mode":"global","groups":[{}]}'),'');
+  assert.equal(cold.getData(3).current,'HK');
+});

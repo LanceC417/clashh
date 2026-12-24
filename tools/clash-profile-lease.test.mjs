@@ -5,7 +5,7 @@ import test from 'node:test';
 const read = name => readFileSync(new URL('../entry/src/main/ets/service/' + name, import.meta.url), 'utf8');
 const plain = text => stripTypeScriptTypes(text.replace(/^import[\s\S]*?;\n/gm,'').replace(/^export /gm,''));
 const deferred = () => { let resolve, reject; const promise = new Promise((a,b)=>{resolve=a;reject=b}); return {promise,resolve,reject}; };
-function fixture({desired=true, active=false}={}) {
+function fixture({desired=true, active=false, rejectCleanup=false}={}) {
   const lease = new Function(plain(read('ProfileOperationLease.ets'))+';return {tryAcquireProfileLease,ownsProfileLease,releaseProfileLease,acquireConnectionLease,waitForPreviewReadLease};')();
   const restore = new Function('tryAcquireProfileLease','ownsProfileLease','releaseProfileLease',plain(read('BackupRestoreGate.ets'))+';return {isProfileRestoreInProgress,beginProfileRestore,endProfileRestore};')(
     lease.tryAcquireProfileLease,lease.ownsProfileLease,lease.releaseProfileLease);
@@ -31,10 +31,14 @@ function fixture({desired=true, active=false}={}) {
   const srv=read('VpnControlService.ets');
   const method=srv.slice(srv.indexOf('  static async start('),srv.indexOf('\n  /**\n   * 释放保活'));
   const mockSvc={awaitReleaseIdle:async()=>{},settleNetwork:async()=>{},vpnWant:()=>({})};
+  const cleanup=async event=>{
+    events.push(event);
+    if(rejectCleanup) return Promise.reject();
+  };
   const client={
     getState:()=> 'connected',
     request:async(name,args)=>{calls.push(name); if(name==='Load'){loadStarted.resolve(); if(failLoad)throw Error('load failed'); return await load.promise;} if(name==='StartClash'){startReached.resolve();return await tun.promise;}},
-    disconnect:async()=>events.push('disconnect')
+    disconnect:()=>cleanup('disconnect')
   };
   const Session=class {async read(){return {desired,profileId:'p'}} async write(v){events.push('intent:'+v.desired)}};
   const start = new Function('VpnControlService','isProfileRestoreInProgress','connectGate','ClashClient','hilog','TAG','isOwnVpnActive',
@@ -44,7 +48,9 @@ function fixture({desired=true, active=false}={}) {
       mockSvc,restore.isProfileRestoreInProgress,connectGate,{getInstance:()=>client},{info:()=>{},warn:()=>{}},'test',async()=>active,
       lease.acquireConnectionLease,lease.releaseProfileLease,function(){return repo;},i18n,Session,()=>{},
       {Connected:'connected'},async()=>({}),{SetOptionState:'SetOptionState',Load:'Load',StartClash:'StartClash'},
-      {start:async()=>events.push('keeper-start'),stop:async()=>events.push('keeper-stop')},async step=>{await step();return true;},{stopVpnExtensionAbility:async()=>{}},100,()=>{});
+      {start:async()=>events.push('keeper-start'),stop:()=>cleanup('keeper-stop')},
+      async step=>{await step();return true;},
+      {stopVpnExtensionAbility:()=>cleanup('extension-stop')},100,()=>{});
   return {lease,restore,repo,events,calls,downloadStarted,download,loadStarted,load,startReached,tun,start,failLoad:()=>{failLoad=true},setRescue:()=>{rescue=true}};
 }
 test('real startup method holds shared lease through Load and StartClash; actual update cannot download',async()=>{
@@ -79,6 +85,16 @@ test('failed startup releases lease before next operation; rescue state blocks a
  const blocked=fixture();blocked.setRescue();
  await assert.rejects(blocked.start({},true),/subscription_rescue_required/);
  assert.deepEqual(blocked.calls,[]);
+});
+test('empty cleanup rejections preserve the original VPN failure and roll back manual intent',async()=>{
+ const f=fixture({rejectCleanup:true});
+ f.failLoad();
+ await assert.rejects(f.start({}),/load failed/);
+ assert.ok(f.events.includes('extension-stop'));
+ assert.ok(f.events.includes('intent:false'));
+ const next=f.lease.tryAcquireProfileLease();
+ assert.notEqual(next,0);
+ f.lease.releaseProfileLease(next);
 });
 test('expired token cannot release a new lease, and restore blocks all ordinary leases',()=>{
  const f=fixture();const old=f.lease.tryAcquireProfileLease();f.lease.releaseProfileLease(old);

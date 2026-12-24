@@ -195,11 +195,12 @@ export GO_OHOS=/path/to/go-ohos
 从项目根目录运行（Node.js 24）：
 
 ```bash
-node --test tools/*.test.mjs
+node --test tools/*.test.mjs scripts/privacy-policy.test.mjs
+python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前源码版本为 `v0.2.0 (1000011)`，历史标签 `v0.2.0` 对应构建 1000004；详细变更见 [更新记录](docs/release-notes/)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板源码里程碑为 `v0.3.0 (1000012)`，对应同名 Git tag；仅记录源码，不代表安装包或应用市场发布。历史标签 `v0.2.0` 对应构建 1000004，保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.0 更新说明](docs/release-notes/v0.3.0.md)。
 
 ## 参与项目
 
@@ -217,7 +218,7 @@ bash scripts/check-no-secrets.sh
 | 贡献者 | 贡献内容 |
 | --- | --- |
 | [ArchieFu](https://github.com/ArchieFu) | 订阅 UA 兼容、AnyTLS 支持与构建安装指南（[PR #1](https://github.com/LanceC417/clashh/pull/1)） |
-| [KorionCN](https://github.com/KorionCN) | 主代理组、出口 IP 检测、后台通知、构建及 VPN/RPC 稳定性改进（[PR #2](https://github.com/LanceC417/clashh/pull/2)） |
+| [KorionCN](https://github.com/KorionCN) | 主代理组、出口 IP 检测、后台通知、构建及 VPN/RPC 稳定性改进（[PR #2](https://github.com/LanceC417/clashh/pull/2)）；订阅解析缓存、首页代理组快照、VPN 恢复提速、连接失败清理与隐私政策完善（[PR #3](https://github.com/LanceC417/clashh/pull/3)） |
 
 按首次 PR 合并顺序记录；感谢所有通过 Issue、测试与反馈帮助项目成长的朋友。
 
@@ -228,3 +229,9 @@ ClashH 采用 **GPL-3.0-only** 开源许可。感谢 [mihomo](https://github.com
 作者：[LanceC417](https://github.com/LanceC417) · [LICENSE](LICENSE) · [第三方声明](NOTICE.md)
 
 > ClashH 是代理客户端，不提供代理服务或订阅。自动检查仅在应用前台进行，备份为本地文件；协议与网络支持范围详见 [使用指南](docs/guide/user-guide.md)。请依法使用，本软件不提供任何担保。
+
+## 隐私政策
+
+首启显示完整本地隐私政策，明确同意当前版本后才进入业务页面；不同意不进入、不删除已有数据。设置/关于可再次离线阅读。官网政策源文件见 [隐私政策](website/public/privacy.html)。
+
+隐私政策以官网 HTML 为文案来源；涉及处理方式变化时同时同步各语言本地资源、递增 FirstLaunchPrivacy 中的政策版本，并运行 `python3 scripts/check-privacy-policy.py` 和 `node --test scripts/privacy-policy.test.mjs`。

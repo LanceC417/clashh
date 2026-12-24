@@ -1,3 +1,4 @@
+import { clearProfileCache } from './ProfileCache';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -323,7 +324,8 @@ export class ProfileRepository {
         throw new Error(I18n.t(actual && await this.isCommittedSnapshot(actual)
           ? 'subscription_cleanup_required' : 'subscription_rescue_required'));
       }
-      return this.deleteInternal(profile);
+      await this.deleteInternal(profile);
+      await clearProfileCache(this.context.cacheDir);
 
       });
     });
@@ -707,6 +709,7 @@ export class ProfileRepository {
       await this.removeQuietly(this.profilesDir + '/restore.pending');
       // 旧正文仅在新索引提交后清理；回收前先移为非 YAML，损坏索引重建也不复活。
       if (replace) {
+        await clearProfileCache(this.context.cacheDir);
         for (const old of previous.profiles) {
           const path = this.profilePath(old.uid);
           if (await this.exists(path)) {

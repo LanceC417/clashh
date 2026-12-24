@@ -10,12 +10,13 @@ import { I18n, ClashClient, ConnectionInfo, RpcMethod, ProxyGroup, Proxy, isProx
 import { common } from '@kit.AbilityKit';
 import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepository';
 import { ensureCoreProfile } from '../service/CoreSession';
-import { waitForPreviewReadLease, releaseProfileLease } from '../service/ProfileOperationLease';
+import { waitForPreviewReadLease, releaseProfileLease, beginDelayProbeUse, endDelayProbeUse } from '../service/ProfileOperationLease';
 import { saveRuntimeMode } from '../service/RuntimeSettings';
 import { notifyProxyModeChanged } from '../service/ProxyModeEvents';
 
 /** /proxies 响应结构 */
 interface ProxiesResponse {
+  profileCacheKey?: string;
   proxies?: Record<string, Proxy>;
   mode?: string;
   matchTarget?: string;
@@ -26,6 +27,7 @@ interface DelayResponse {
   name?: string;
   value?: number;
   delay?: number;
+  failure?: string;
 }
 
 /** ChangeProxy 返回值（VpnAbility 成功时返回 {"status":"ok"}，内核本身成功返回空串） */
@@ -52,14 +54,38 @@ export const REQUEST_HISTORY_PAGE_SIZE: number = 100;
 export const KERNEL_DELAY_TIMEOUT_MS: number = 5000;
 /** 内核批量测速每轮节点数：VpnAbility testDelayBatch 固定 batchSize=8。 */
 export const KERNEL_DELAY_BATCH_SIZE: number = 8;
+/** All mobile views share the same six in-flight native probes; no queued RPC timer. */
+export const DELAY_PROBE_CONCURRENCY: number = 6;
+const DELAY_PROBE_ERROR: number = -2;
+
+class DelayProbeSlots {
+  private active: number = 0;
+  private waiters: Array<() => void> = [];
+
+  async acquire(): Promise<void> {
+    if (this.active < DELAY_PROBE_CONCURRENCY) {
+      this.active++;
+      return;
+    }
+    await new Promise<void>((resolve: () => void) => { this.waiters.push(resolve); });
+  }
+
+  release(): void {
+    const next = this.waiters.shift();
+    if (next !== undefined) next();
+    else this.active--;
+  }
+}
+
+const delayProbeSlots: DelayProbeSlots = new DelayProbeSlots();
 /** 延迟结果新鲜期，与首页 HomeProxySection 的 5 分钟一致。 */
 export const DELAY_STALE_AFTER_MS: number = 5 * 60 * 1000;
 /** 延迟着色阈值（ms），与 HomeProxySection 一致；本文件导出给代理页复用。 */
 export const DELAY_GOOD_MS: number = 280;
 export const DELAY_FAIR_MS: number = 660;
 
-/** 延迟展示四态：测速中 / 新鲜 / 陈旧 / 超时 / 从未测过。 */
-export type DelayDisplayState = 'testing' | 'fresh' | 'stale' | 'timeout' | 'unknown';
+/** 延迟展示状态：测速中 / 新鲜 / 陈旧 / 超时 / RPC 失败 / 从未测过。 */
+export type DelayDisplayState = 'testing' | 'fresh' | 'stale' | 'timeout' | 'error' | 'unknown';
 
 /** 延迟展示结果：state 决定文案与着色，value 仅在 fresh/stale 时表示毫秒数。 */
 export interface DelayDisplay {
@@ -71,7 +97,7 @@ export interface DelayDisplay {
 export interface DelayStateInput {
   /** 该节点当前是否在测速。 */
   testing: boolean;
-  /** 本次会话最近一次本地测速结果（-1/0 表示超时）。 */
+  /** 本次会话最近一次本地测速结果（-1/0 表示内核探测失败，-2 表示 RPC 失败）。 */
   localDelay?: number;
   /** 本地测速结果时间戳（毫秒）。 */
   localAt?: number;
@@ -147,6 +173,21 @@ export function readDelayValue(raw: string): number {
   } catch (error) {
     return -1;
   }
+}
+
+/** RPC/protocol failure is not evidence that the proxy could not reach the test URL. */
+export function readProbeDelay(raw: string): number {
+  try {
+    const data = JSON.parse(raw) as DelayResponse | null;
+    if (data === null || typeof data !== 'object') return DELAY_PROBE_ERROR;
+    if (typeof data.failure === 'string' && data.failure !== 'ok') return data.failure === 'timeout' ? -1 : DELAY_PROBE_ERROR;
+    if (typeof data.value === 'number' && Number.isFinite(data.value) && data.value > 0) return data.value;
+    if (typeof data.delay === 'number' && Number.isFinite(data.delay)) return data.delay > 0 ? data.delay : -1;
+    if (typeof data.value === 'number' && Number.isFinite(data.value)) return -1;
+  } catch (_) {
+    // A malformed response is an RPC/protocol error, not a node timeout.
+  }
+  return DELAY_PROBE_ERROR;
 }
 
 function normalizeDelay(value: number | undefined, delay: number | undefined): number {
@@ -227,7 +268,7 @@ export function resolveDelayDisplay(input: DelayStateInput): DelayDisplay {
       const stale = input.now - localAt > DELAY_STALE_AFTER_MS;
       return { state: stale ? 'stale' : 'fresh', value: local };
     }
-    return { state: 'timeout', value: local };
+    return { state: local === DELAY_PROBE_ERROR ? 'error' : 'timeout', value: local };
   }
   if (typeof input.historyDelay === 'number') {
     const history = input.historyDelay;
@@ -290,23 +331,28 @@ export class DelayTestBook {
    */
   finish(key: string, token: number, delay: number): boolean {
     const pending = this.tokenOf(this.pendingToken[key]);
-    if (pending > token) {
-      return false;
-    }
-    if (pending === token) {
-      this.pendingToken[key] = 0;
-    }
+    // Completion must still own the pending slot; reset/cancel invalidates late responses.
+    if (pending !== token || token <= 0) return false;
+    this.pendingToken[key] = 0;
     const applied = this.tokenOf(this.appliedToken[key]);
     if (applied > token) {
       return false;
     }
     this.appliedToken[key] = token;
-    this.lastValues[key] = delay > 0 ? delay : -1;
+    this.lastValues[key] = delay > 0 || delay === DELAY_PROBE_ERROR ? delay : -1;
     return true;
   }
 
   lastValue(key: string): number {
     return typeof this.lastValues[key] === 'number' ? this.lastValues[key] : -1;
+  }
+
+  isPending(key: string, token: number): boolean {
+    return token > 0 && this.tokenOf(this.pendingToken[key]) === token;
+  }
+
+  cancelPending(): void {
+    this.pendingToken = {};
   }
 
   reset(): void {
@@ -582,8 +628,6 @@ export function parseConnections(raw: string): ConnectionSnapshot {
 // ===== 以下为带 UI 状态的数据模型 =====
 
 // 内核单节点测速超时见 KERNEL_DELAY_TIMEOUT_MS（VpnAbility 传 timeout:5000）。
-// 测速期间轮询内核 history 的间隔，让结果边测边显示。
-const POLL_INTERVAL_MS = 1200;
 // 扩展启动可能等待系统许可；首页不能一直显示加载动画。
 const GROUP_LOADING_DISPLAY_MS = 5000;
 
@@ -591,6 +635,7 @@ export class ProxyViewModel {
   private client: ClashClient;
   private repository: ProfileRepository | null = null;
   private profileUid: string = '';
+  profileCacheKey: string = '';
   matchTarget: string = '';
   get profileKey(): string { return this.profileUid; }
   private context: common.Context | null = null;
@@ -600,7 +645,7 @@ export class ProxyViewModel {
   /** 全部代理（含节点） */
   proxies: Record<string, Proxy> = {};
   /**
-   * 本次会话最近一次测速结果（毫秒，-1 表示超时）。
+   * 本次会话最近一次测速结果（毫秒，-1 表示探测失败、-2 表示 RPC 失败）。
    * 内核 /proxies 的 history 由测速协程异步写入，测速刚结束时可能还查不到；
    * 这里直接用 RPC 返回值兜底，保证 loading 一结束就能看到数字。
    */
@@ -627,9 +672,8 @@ export class ProxyViewModel {
   /** 数据变化回调 */
   onChange: (() => void) | null = null;
 
-  /** 测速期间的 history 轮询定时器（-1 表示未启动）。 */
-  private polling: number = -1;
-  private pollBusy: boolean = false;
+  /** Distinguishes a cancelled/old group from a new group using the same name. */
+  private delayGroupRun: number = 0;
 
   constructor() {
     this.client = ClashClient.getInstance();
@@ -675,12 +719,12 @@ export class ProxyViewModel {
         // 配置切换后旧配置的节点/测速结果全部失效，避免显示上一份配置的旧值。
         this.delays = {};
         this.delayAt = {};
+        this.cancelDelayTests();
         this.delayBook.reset();
-        this.syncTesting();
-        this.testingGroup = '';
         this.groups = [];
         this.proxies = {};
         this.expanded.clear();
+        this.profileCacheKey = '';
         this.profileUid = store.current;
         this.notify();
       }
@@ -746,6 +790,7 @@ export class ProxyViewModel {
    */
   async setMode(mode: string): Promise<void> {
     const client = this.client;
+    this.cancelDelayTests();
     await client.request(RpcMethod.SetOptionState, [JSON.stringify({ mode })], 35000);
     // 内核已切换。作废切换前发出的列表查询，避免旧响应晚到覆盖新的 GLOBAL.now。
     const epoch = ++this.refreshEpoch;
@@ -811,89 +856,159 @@ export class ProxyViewModel {
     }
   }
 
-  /**
-   * 单节点测速（URL 延迟，不是健康检查）：失败必须落 -1（超时），
-   * 且只有最新一次测速的返回才会写入 delays，旧结果不能显示成新结果。
-   */
-  async testDelay(name: string): Promise<number> {
-    const token = this.delayBook.begin(name);
-    this.syncTesting();
-    this.notify();
-    let delay = -1;
+  /** REJECT deliberately blocks connections and has no measurable latency. */
+  private canProbe(name: string): boolean {
+    const type = this.proxies[name]?.type ?? '';
+    return name !== 'REJECT' && name !== 'REJECT-DROP' && type !== 'Reject' && type !== 'RejectDrop';
+  }
+
+  private async probeOne(name: string, token: number, client: ClashClient): Promise<number> {
+    // Wait for a slot before starting the RPC deadline. Queued nodes cannot falsely time out.
+    await delayProbeSlots.acquire();
+    let delay: number = DELAY_PROBE_ERROR;
     try {
-      const raw = await this.client.request(RpcMethod.HealthCheck, [name], singleDelayProbeTimeoutMs());
-      delay = readDelayValue(raw);
-    } catch (e) {
-      console.warn('[ProxyViewModel] 测速失败: ' + (e as Error).message);
-      delay = -1;
+      if (!this.delayBook.isPending(name, token)) return -1;
+      if (this.client === client) {
+        const raw = await client.request(RpcMethod.HealthCheck, [name], singleDelayProbeTimeoutMs());
+        delay = this.client === client ? readProbeDelay(raw) : DELAY_PROBE_ERROR;
+      }
+    } catch (error) {
+      console.warn('[ProxyViewModel] 单节点测速 RPC 失败: ' + (error as Error).message);
+    } finally {
+      delayProbeSlots.release();
     }
-    const applied = this.delayBook.finish(name, token, delay);
-    if (applied) {
+    if (this.delayBook.finish(name, token, delay)) {
       this.delays[name] = delay;
       this.delayAt[name] = Date.now();
+      this.syncTesting();
+      this.notify();
+      return delay;
     }
-    this.syncTesting();
-    // 先落地结果与 loading 状态，再去对齐内核 history。
-    // history 由内核测速协程写入，查得太早会拿到空数据，界面就停在 “--”。
-    this.notify();
-    try {
-      await this.queryGroups();
-    } catch (error) {
-      console.warn('[ProxyViewModel] 测速后刷新失败: ' + (error as Error).message);
-    }
-    this.notify();
-    return applied ? delay : this.localDelayOf(name);
+    return this.localDelayOf(name);
   }
 
-  /** 批量测速（组内全部节点） */
+  // A cached list can survive the offline preview process. Every explicit
+  // measurement must acquire a live core on demand, without starting TUN.
+  private async prepareProbeClient(run: number): Promise<ClashClient> {
+    if (!this.context) return this.client;
+    const context = this.context as common.UIAbilityContext;
+    const uid = this.profileUid;
+    const token = await waitForPreviewReadLease((): boolean => run === this.delayGroupRun);
+    if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
+    try {
+      const store = await new ProfileRepository(context).list();
+      if (run !== this.delayGroupRun || uid.length === 0 || store.current !== uid) {
+        throw new Error(I18n.t('subscription_operation_busy'));
+      }
+      const client = await ensureCoreProfile(context, uid, false, false, token);
+      if (run !== this.delayGroupRun || uid !== this.profileUid) {
+        throw new Error(I18n.t('subscription_operation_busy'));
+      }
+      this.client = client;
+      return client;
+    } finally {
+      releaseProfileLease(token);
+    }
+  }
+
+  /** Single-node test shares the same limit as group tests. */
+  async testDelay(name: string): Promise<number> {
+    if (!this.canProbe(name) || this.delayBook.isTesting(name)) return this.localDelayOf(name);
+    const token = this.delayBook.begin(name);
+    const run = this.delayGroupRun;
+    const guarded = this.context !== null;
+    if (guarded) beginDelayProbeUse();
+    this.syncTesting();
+    this.notify();
+    try {
+      const client = await this.prepareProbeClient(run);
+      const result = await this.probeOne(name, token, client);
+      try {
+        if (run === this.delayGroupRun && client === this.client) await this.queryGroups();
+      } catch (_) {}
+      this.notify();
+      return result;
+    } catch (_) {
+      if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
+        this.delays[name] = DELAY_PROBE_ERROR;
+        this.delayAt[name] = Date.now();
+        this.syncTesting();
+        this.notify();
+      }
+      return this.localDelayOf(name);
+    } finally {
+      if (guarded) endDelayProbeUse();
+    }
+  }
+
   testingGroup: string = '';
 
+  /** Rolling workers release each result as it arrives; only individual probes can fail. */
   async testGroup(group: ProxyGroup): Promise<void> {
-    // 进入测速状态，界面把按钮换成转圈；重复点击被忽略。
     if (this.testingGroup.length > 0) return;
-    this.testingGroup = group.name;
-    const names: string[] = group.all.slice();
-    const token = this.delayBook.beginMany(names);
-    this.syncTesting();
-    this.notify();
-    // 整组可能要几十秒，期间轮询 history，节点测完一个就显示一个。
-    this.startPolling();
-    try {
-      const timeout = batchHealthCheckTimeoutMs(names.length);
-      const raw = await this.client.request(RpcMethod.HealthCheckBatch, [JSON.stringify(names)], timeout);
-      const values = readBatchDelayValues(raw, names.length);
-      this.applyBatchResults(names, token, values);
-    } catch (e) {
-      console.warn('[ProxyViewModel] 批量测速失败: ' + (e as Error).message);
-      // 整批失败时逐项落 -1（超时），不能把旧数字当成这次的结果。
-      const timeouts: number[] = [];
-      for (let i = 0; i < names.length; i++) {
-        timeouts.push(-1);
+    const names: string[] = [];
+    const seen: Set<string> = new Set();
+    for (const name of group.all) {
+      if (this.canProbe(name) && !seen.has(name) && !this.delayBook.isTesting(name)) {
+        seen.add(name);
+        names.push(name);
       }
-      this.applyBatchResults(names, token, timeouts);
     }
+    if (names.length === 0) return;
+    const run = ++this.delayGroupRun;
+    const token = this.delayBook.beginMany(names);
+    const guarded = this.context !== null;
+    if (guarded) beginDelayProbeUse();
+    let client = this.client;
+    this.testingGroup = group.name;
     this.syncTesting();
-    this.stopPolling();
-    this.testingGroup = '';
     this.notify();
+    let nextIndex: number = 0;
+    const worker = async (): Promise<void> => {
+      while (run === this.delayGroupRun && client === this.client && nextIndex < names.length) {
+        const name = names[nextIndex++];
+        await this.probeOne(name, token, client);
+      }
+    };
+    const workers: Promise<void>[] = [];
     try {
-      await this.queryGroups();
-    } catch (error) {
-      console.warn('[ProxyViewModel] 批量测速后刷新失败: ' + (error as Error).message);
+      client = await this.prepareProbeClient(run);
+      const count = Math.min(DELAY_PROBE_CONCURRENCY, names.length);
+      for (let i = 0; i < count; i++) workers.push(worker());
+      await Promise.all(workers);
+    } catch (_) {
+      // Startup failure is an RPC/core failure, not a node timeout.
+    } finally {
+      if (guarded) endDelayProbeUse();
+      if (run === this.delayGroupRun) {
+        // A replacement client or cancelled profile must not leave a spinner behind.
+        for (const name of names) {
+          if (this.delayBook.finish(name, token, DELAY_PROBE_ERROR)) {
+            this.delays[name] = DELAY_PROBE_ERROR;
+            this.delayAt[name] = Date.now();
+          }
+        }
+        this.testingGroup = '';
+        this.syncTesting();
+        this.notify();
+        try {
+          if (client === this.client) await this.queryGroups();
+        } catch (_) {
+          // Do not overwrite measured results when the final read fails.
+        }
+        this.notify();
+      }
     }
-    this.notify();
   }
 
-  /** 批量结果按 group.all 顺序回填；只有已采纳的结果才写入。 */
-  private applyBatchResults(names: string[], token: number, values: number[]): void {
-    const now = Date.now();
-    for (let i = 0; i < names.length; i++) {
-      const value = i < values.length ? values[i] : -1;
-      if (this.delayBook.finish(names[i], token, value)) {
-        this.delays[names[i]] = value;
-        this.delayAt[names[i]] = now;
-      }
-    }
+  /** Stop scheduling on page departure/profile switch. Already-started probes may finish in the core. */
+  cancelDelayTests(): void {
+    const changed = this.testingGroup.length > 0 || this.testing.size > 0;
+    ++this.delayGroupRun;
+    this.delayBook.cancelPending();
+    this.testingGroup = '';
+    this.syncTesting();
+    if (changed) this.notify();
   }
 
   private syncTesting(): void {
@@ -914,6 +1029,7 @@ export class ProxyViewModel {
    * state=stale 表示数值是旧结果（超过 DELAY_STALE_AFTER_MS），不能显示成新测速值。
    */
   delayDisplay(name: string, now: number): DelayDisplay {
+    if (!this.canProbe(name)) return { state: 'unknown', value: -1 };
     const proxy = this.proxies[name];
     let historyDelay: number | undefined = undefined;
     let historyTime: number | string | undefined = undefined;
@@ -932,39 +1048,6 @@ export class ProxyViewModel {
       historyTime: historyTime,
       now: now
     });
-  }
-
-  /** 测速期间轮询内核 history，让结果边测边显示。 */
-  private startPolling(): void {
-    this.stopPolling();
-    this.polling = setInterval(() => {
-      this.pollOnce();
-    }, POLL_INTERVAL_MS);
-  }
-
-  /** 页面离开或测速结束时停止轮询，避免后台空转。 */
-  stopPolling(): void {
-    if (this.polling !== -1) {
-      clearInterval(this.polling);
-      this.polling = -1;
-      this.pollBusy = false;
-    }
-  }
-
-  private async pollOnce(): Promise<void> {
-    if (this.pollBusy) {
-      return;
-    }
-    this.pollBusy = true;
-    try {
-      await this.queryGroups();
-      this.notify();
-    } catch (error) {
-      // 轮询失败不打扰用户，下一轮会重试。
-      console.warn('[ProxyViewModel] 测速轮询失败: ' + (error as Error).message);
-    } finally {
-      this.pollBusy = false;
-    }
   }
 
   /** 过滤后的代理组 */
@@ -1013,7 +1096,15 @@ export class ProxyViewModel {
     // ClashBox 的 NAPI 直接返回代理映射；mihomo HTTP API 则包在 proxies 字段中。
     // 同时兼容两种结构，避免配置已经加载却被界面误判为空。
     const proxyMap = data.proxies ?? data as Record<string, Proxy>;
+    const nextProfileKey = data.profileCacheKey ?? '';
+    if (this.profileCacheKey.length > 0 && nextProfileKey.length > 0 && this.profileCacheKey !== nextProfileKey) {
+      this.delays = {};
+      this.delayAt = {};
+      this.cancelDelayTests();
+      this.delayBook.reset();
+    }
     this.proxies = proxyMap;
+    this.profileCacheKey = nextProfileKey;
     this.matchTarget = data.matchTarget ?? '';
     this.mode = data.mode ?? this.mode;
     this.groups = Object.values(proxyMap)

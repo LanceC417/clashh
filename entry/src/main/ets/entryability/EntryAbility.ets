@@ -1,3 +1,4 @@
+import { hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../common/FirstLaunchPrivacy';
 // EntryAbility：应用入口
 // 负责初始化断点系统、全局状态并加载主界面；
 // 同时是桌面卡片 call 事件的后台接收端（点击卡片开关 VPN 时不拉起界面）。
@@ -53,6 +54,17 @@ class CardCallResult implements rpc.Parcelable {
 }
 
 export default class EntryAbility extends UIAbility {
+  private privacyAccepted: boolean = false;
+  private privacyBusinessStarted: boolean = false;
+  private readonly onPrivacyAccepted = (): void => {
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    if (this.privacyAccepted) {
+      this.startPrivacyBusiness();
+      if (AppStorage.get<boolean>('ClashH.appForeground') === true) {
+        subscriptionAutoCheck.resume(this.context);
+      }
+    }
+  };
   private mainWindow?: window.Window;
   private windowStage?: window.WindowStage;
   private startWindowTimer: number = -1;
@@ -63,16 +75,24 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'onCreate lastExitReason=%{public}d', launchParam.lastExitReason);
     // 初始化全局应用状态
-    AppState.init(this.context.filesDir);
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    try { this.context.eventHub.on(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted); } catch (_) {}
     I18n.init(this.context.resourceManager);
     AppStorage.setOrCreate<number>('ClashH.localeEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
     AppStorage.setOrCreate<number>('ClashH.networkLossEpoch', 0);
     AppStorage.setOrCreate<number>('ClashH.openHomeEpoch', 0);
+    this.registerCardCommands();
+    if (this.privacyAccepted) this.startPrivacyBusiness();
+  }
+
+  private startPrivacyBusiness(): void {
+    if (!this.privacyAccepted || this.privacyBusinessStarted) return;
+    this.privacyBusinessStarted = true;
+    AppState.init(this.context.filesDir);
     this.startVpnNetworkObserver();
     this.registerContinuousTaskObserver();
-    this.registerCardCommands();
     this.registerVpnAuthorizationObserver();
   }
 
@@ -93,6 +113,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(0x0000, TAG, 'onDestroy');
+    try { this.context.eventHub.off(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted); } catch (_) {}
     subscriptionAutoCheck.pause();
     this.clearStartWindowTimer();
     this.vpnNetConnection?.unregister((error: BusinessError) => {
@@ -129,7 +150,7 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(0x0000, TAG, '获取主窗口失败: %{public}s', JSON.stringify(error));
     }
-    windowStage.loadContent('pages/Index', (err) => {
+    windowStage.loadContent(this.privacyAccepted ? 'pages/Index' : 'pages/PrivacyConsent', (err) => {
       if (this.windowStage !== windowStage) return;
       if (err.code) {
         hilog.error(0x0000, TAG, '加载首页失败: %{public}s', JSON.stringify(err));
@@ -198,7 +219,7 @@ export default class EntryAbility extends UIAbility {
         hilog.warn(0x0000, TAG, '同步系统语言失败: %{public}s', (error as Error).message);
       }
     }
-    subscriptionAutoCheck.resume(this.context);
+    if (this.privacyAccepted) subscriptionAutoCheck.resume(this.context);
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', true);
     AppStorage.setOrCreate<number>('ClashH.foregroundEpoch', Date.now());
   }
@@ -207,6 +228,7 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, TAG, 'onBackground');
     subscriptionAutoCheck.pause();
     AppStorage.setOrCreate<boolean>('ClashH.appForeground', false);
+    if (!this.privacyAccepted) return;
     // 用户返回桌面时主动对账，覆盖配置改名、删除、节点选择、恢复等其他入口。
     void refreshAllCards(this.context, false);
     // 官方建议：前台不希望出现长时任务通知时，把申请推迟到 onBackground。
@@ -248,6 +270,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private onCardToggle(formId: string): void {
+    if (!this.privacyAccepted || !hasAcceptedPrivacy(this.context)) return;
     hilog.info(0x0000, TAG, '卡片触发 VPN 切换 formId=%{public}s', formId);
     // 后台保活由 VpnControlService.toggle 在「连接」方向自行申请，避免与断开流程竞争。
     void this.runCardToggle(this.context);

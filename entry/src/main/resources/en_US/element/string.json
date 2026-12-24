@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "proxy_cached_preview", "value": "Last known selections · Refreshing…" },
     { "name": "ip_details", "value": "IP check details" },
     { "name": "ip_location", "value": "Location  %s" },
     { "name": "ip_time", "value": "Checked at  %s" },
@@ -162,10 +163,6 @@
       "value": "Testing…"
     },
     {
-      "name": "perm_camera_reason",
-      "value": "Used to scan QR codes of subscription links"
-    },
-    {
       "name": "ClashFormAbility_label",
       "value": "ClashH Widget"
     },
@@ -228,6 +225,10 @@
     {
       "name": "home_delay_timeout",
       "value": "Timeout"
+    },
+    {
+      "name": "home_delay_failed",
+      "value": "Test failed"
     },
     {
       "name": "home_delay_stale",
@@ -376,10 +377,6 @@
     {
       "name": "config_activation_saved",
       "value": "Profile saved. You can try enabling it again from the list later."
-    },
-    {
-      "name": "config_camera_required",
-      "value": "Camera permission is required to scan QR codes"
     },
     {
       "name": "config_current",
@@ -803,7 +800,7 @@
     },
     {
       "name": "diag_report_app_version",
-      "value": "App version: v0.2.0"
+      "value": "App version: v0.3.0"
     },
     {
       "name": "diag_report_check",
@@ -1403,7 +1400,7 @@
     },
     {
       "name": "settings_about_message",
-      "value": "ClashH v0.2.0\nPowered by the mihomo core\nFor study and research only"
+      "value": "ClashH v0.3.0\nPowered by the mihomo core\nFor study and research only"
     },
     {
       "name": "settings_about_title",
@@ -2408,6 +2405,16 @@
     {
       "name": "settings_group_appearance",
       "value": "Appearance"
-    }
+    },
+    {"name": "privacy_title", "value": "Privacy Policy"},
+    {"name": "privacy_welcome", "value": "Welcome to ClashH"},
+    {"name": "privacy_prompt", "value": "Read the full privacy policy before using the app."},
+    {"name": "privacy_agree", "value": "Agree and continue"},
+    {"name": "privacy_decline", "value": "Decline"},
+    {"name": "privacy_saving", "value": "Saving…"},
+    {"name": "privacy_declined", "value": "Declining does not open the app or delete existing data. You can exit or read the policy again."},
+    {"name": "privacy_retry", "value": "Unable to continue. Please try again."},
+    {"name": "privacy_back", "value": "Back"},
+    {"name": "privacy_policy_body", "value": "Updated: December 24, 2026\nApp: ClashH (com.clashh.app) · Developer: Shaolin Chen (陈少林)\n\nClashH is an independent, open-source HarmonyOS network proxy client based on mihomo. It does not provide proxy servers, node subscriptions, user accounts or network access services. You supply configurations you are authorized to use, and the app processes configuration and connection information on your device.\n\n1. Information and purposes\n\nConfigurations and credentials: Subscription URLs, configuration files, node links and QR codes you import may contain server addresses, usernames, passwords or tokens. The app processes them to validate, store, switch and load configurations and connect to your selected services.\n\nImages or video (QR code recognition): When you choose to use the system scanning interface provided by HUAWEI Scan Kit, the scanning service processes the camera preview or an image you select from your album to recognize configuration QR codes. ClashH receives only the decoded text; it does not access other album files, independently store original images, video or camera frames, or upload them to developer-operated servers. The decoded text fills the input field and is processed as a configuration only after you confirm the import.\n\nNetwork and connection information: The app and its core process network traffic, connection status, destination domains or IP addresses, matched rules, upload/download statistics, latency and connection or diagnostic logs to manage connections and display diagnostics. Subscription usage, quota and expiry details returned by a provider are used to display subscription status.\n\nLocal preferences and network status: Device network state, selected configuration and node, language, theme and connection settings maintain the interface and connection state. You may preview diagnostic summaries before sharing; the default diagnostic summary omits raw logs, subscription URLs, nodes and destination addresses.\n\nThe app does not require a developer-operated account. This version does not integrate advertising or developer-operated behavioral analytics, and does not upload your subscriptions, network traffic or local backups to developer-operated servers. If you contact the developer, the information you voluntarily provide is processed to respond to your request.\n\n2. Permissions\n\nCamera and album scanning (system-scoped access): Only when you open the QR import scanner does the system scanning service access the camera through its secure access mechanism or read the QR code image you choose. ClashH does not separately request camera permission or full album access. You can cancel scanning and use other import methods.\n\nInternet: Remote subscriptions, resource updates, connections, latency tests and IP checks.\n\nNetwork information: Detects network changes and helps determine connection recovery.\n\nBackground running: Requests a system background task during a connection, subject to system limits and authorization.\n\nSystem VPN: With your permission, creates a system VPN tunnel and processes traffic according to your selected configuration. You can disconnect or manage VPN permission in system settings.\n\nFile import, backup and restoration use files or locations you choose. The app does not use background camera capture for QR scanning.\n\n3. Storage, security and retention\n\nConfigurations, credentials, preferences, usage records and required runtime state are stored in local app storage or cache. Connection details and logs support local troubleshooting. Configuration updates can keep recovery copies; exported configuration backups are password-encrypted when you choose to create them. Do not share sensitive configurations, subscription links or backups.\n\nLocal information is retained until the relevant configuration is deleted, app data is cleared, the app is uninstalled or the information is updated as needed; caches and diagnostics are subject to implementation and system cleanup. You manage exported backups separately. No developer-operated cloud backup service is provided.\n\n4. Third parties and transfers\n\nThe open-source mihomo core runs on your device. Subscription providers, proxy servers, DNS services, rule or resource providers and destination services may process IP addresses, connection or request data under their own policies. Latency tests can contact the configured test URL (the default is a Google connectivity test service), and resource updates may contact Geo resource releases hosted on GitHub. ClashH does not operate these third-party services and does not control their practices.\n\nIP checks are manual by default. Tap “Check IP” on the home screen. You can turn “Check IP after switching nodes” on or off under Tools → Settings → Advanced. When enabled, a successful node change on the home screen triggers a check while the VPN is connected.\n\nClashH sends an HTTPS request to ipwho.is and specifies the response language. The service sees the exit IP of that request and uses it to return an approximate location, internet service provider and autonomous system number (ASN). If the check fails, you can manually choose checkip.amazonaws.com to retrieve only the exit IP. ClashH never switches to this backup service automatically.\n\nThe request excludes subscription URLs, node names, configuration credentials and raw logs. The location estimate comes from the IP address and requires no device location permission. ClashH keeps the current result in memory and saves no check history. Each provider handles and retains request data under its own policy. The result shows only the exit seen by the check service. In rule mode, the check may connect directly and other traffic may use different exits.\n\nIf background connection notifications are enabled, system notifications may show connection status, node name and traffic statistics; notification visibility can be managed in system settings.\n\nThese services may be located in other countries or regions, meaning necessary network data may be transmitted to those locations. Use only services you trust and are authorized to use, and review their privacy policies. HarmonyOS system permissions are governed by the system provider's policy.\n\n5. Your choices and rights\n\nYou can decline VPN activation, edit or delete configurations, manage system permissions, clear local app data, or export and delete backups. Clearing app data or uninstalling may permanently remove local configurations and records. For data independently processed by third-party services, contact those providers.\n\nFor access, correction, deletion or questions regarding information shared with the developer, contact the email below. Do not send actual subscription URLs, passwords, tokens or sensitive logs.\n\n6. Minors, website and updates\n\nClashH is not directed at children. Minors should comply with applicable local law and use the app with a guardian's guidance. The website provides static product information and policy pages, without account registration, advertising or data collection forms; its hosting provider may process basic access logs for delivery and security. We will update this policy when material processing practices change and provide notice or obtain authorization when required.\n\n7. Contact\n\nDeveloper: Shaolin Chen (陈少林)\nPrivacy and support: lance.sl.chen@gmail.com\nProject: github.com/LanceC417/clashh"}
   ]
 }
