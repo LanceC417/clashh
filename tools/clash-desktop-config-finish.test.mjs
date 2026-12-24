@@ -62,6 +62,20 @@ test('file/index/core failures restore original bytes and metadata',async()=>{
     assert.equal(h.paths.has('/fixture/profiles/a.yaml.last-good'),false);
   }
 });
+test('restored failures keep the original reason for the user',async()=>{
+  for (const [options,reason] of [[{writeFail:true},/RESTORED: write fail/],[{indexFail:true},/RESTORED: index fail/],[{reloadFail:true},/RESTORED: reload fail/]]) {
+    await assert.rejects(repoHarness(options).repo.updateDesktopLocal('a','New','new','old',async()=>{}),reason);
+  }
+  await assert.rejects(repoHarness({indexFail:true}).repo.applyDesktopRules('a',['MATCH,DIRECT']),/^Error: DESKTOP_RULE_APPLY_FAILED_RESTORED: index fail$/);
+  await assert.rejects(repoHarness({indexFail:true}).repo.applyDesktopConfigOverrides('a',{'log-level':'debug'}),/RESTORED: index fail/);
+});
+test('rule override is only reported applied after the saved index is read back',async()=>{
+  const ok=repoHarness();await ok.repo.applyDesktopRules('a',['MATCH,DIRECT']);assert.deepEqual(ok.saved().profiles[0].desktopRuleOverride,['MATCH,DIRECT']);
+  await ok.repo.applyDesktopRules('a',undefined);assert.equal(ok.saved().profiles[0].desktopRuleOverride,undefined);
+  const dropped=repoHarness({dropIndexWrite:true});
+  await assert.rejects(dropped.repo.applyDesktopRules('a',['MATCH,DIRECT']),/RESTORED: DESKTOP_RULE_READBACK_FAILED/);
+  assert.equal(dropped.saved().profiles[0].desktopRuleOverride,undefined);
+});
 test('unconfirmed runtime rollback retains safety snapshot and explicit failure',async()=>{
   const h=repoHarness({reloadFail:true,rollbackFail:true});
   await assert.rejects(h.repo.updateDesktopLocal('a','New','new','old',async()=>{}),/ROLLBACK_FAILED/);

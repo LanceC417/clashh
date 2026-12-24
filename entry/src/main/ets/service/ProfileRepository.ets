@@ -54,6 +54,12 @@ const SUBSCRIPTION_USER_AGENTS: string[] = [
 /** 索引只存元数据，超过这个大小按损坏处理，避免损坏文件把内存撑爆。 */
 const MAX_INDEX_FILE_SIZE = 1024 * 1024;
 
+/** 保留稳定结果码供页面判断回滚状态，同时附上最初的失败原因。 */
+function desktopApplyFailure(code: string, cause: Error): Error {
+  const reason: string = cause.message ?? '';
+  return new Error(reason.length > 0 ? code + ': ' + reason : code);
+}
+
 /**
  * 配置文件与元数据仓库。配置本体保存在 filesDir/profiles/{uid}.yaml，供 Go 内核直接读取。
  * 索引写入使用「临时文件 + fsync + rename」原子替换，并保留 index.json.bak：
@@ -298,7 +304,7 @@ export class ProfileRepository {
           resetWarmUp();
           try { await this.clearCommittedSnapshot(profile); } catch (_) { /* visible cleanup protection */ }
           return profile;
-        } catch (_) {
+        } catch (error) {
           if (committed) throw new Error('DESKTOP_LOCAL_COMMITTED_CLEANUP_PENDING');
           let restored = true;
           if (touched) {
@@ -318,7 +324,7 @@ export class ProfileRepository {
               await this.removeQuietly(lastGood + '.applied');
             }
           }
-          throw new Error(restored ? 'DESKTOP_LOCAL_SAVE_FAILED_RESTORED' : 'DESKTOP_LOCAL_ROLLBACK_FAILED');
+          throw desktopApplyFailure(restored ? 'DESKTOP_LOCAL_SAVE_FAILED_RESTORED' : 'DESKTOP_LOCAL_ROLLBACK_FAILED', error as Error);
         }
       });
     });
@@ -381,17 +387,18 @@ export class ProfileRepository {
           profile.desktopRuleOverride = rules === undefined ? undefined : rules.slice();
           saveAttempted = true;
           await this.saveIndex(store);
+          await this.confirmDesktopRulesSaved(uid, rules);
         } catch (error) {
           profile.desktopRuleOverride = old;
           let restored = true;
           if (saveAttempted) {
-            try { await this.saveIndex(store); } catch (_) { restored = false; }
+            try { await this.saveIndex(store); await this.confirmDesktopRulesSaved(uid, old); } catch (_) { restored = false; }
           }
           if (attempted) {
             try { await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
               JSON.stringify({ uid: uid, desktopRuleOverride: old, desktopConfigOverride: profile.desktopConfigOverride }), leaseToken); } catch (_) { restored = false; }
           }
-          throw new Error(restored ? 'DESKTOP_RULE_APPLY_FAILED_RESTORED' : 'DESKTOP_RULE_ROLLBACK_FAILED');
+          throw desktopApplyFailure(restored ? 'DESKTOP_RULE_APPLY_FAILED_RESTORED' : 'DESKTOP_RULE_ROLLBACK_FAILED', error as Error);
         }
       });
     });
@@ -426,7 +433,7 @@ export class ProfileRepository {
           await this.saveIndex(store);
           // Verify the primary index itself, not cached presentation data or a fallback backup.
           return await this.confirmDesktopOverrideSaved(uid, override);
-        } catch (_) {
+        } catch (error) {
           store.profiles = store.profiles.map((item: Profile): Profile => item.uid === uid ? profile : item);
           let restored = true;
           if (saveAttempted) try {
@@ -437,10 +444,20 @@ export class ProfileRepository {
             await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
               JSON.stringify({ uid: uid, desktopRuleOverride: profile.desktopRuleOverride, desktopConfigOverride: old }), leaseToken);
           } catch (_) { restored = false; }
-          throw new Error(restored ? 'DESKTOP_CONFIG_APPLY_FAILED_RESTORED' : 'DESKTOP_CONFIG_ROLLBACK_FAILED');
+          throw desktopApplyFailure(restored ? 'DESKTOP_CONFIG_APPLY_FAILED_RESTORED' : 'DESKTOP_CONFIG_ROLLBACK_FAILED', error as Error);
         }
       });
     });
+  }
+
+  /** 直接回读主索引确认独立规则已落盘，不以写入调用的返回为准。 */
+  private async confirmDesktopRulesSaved(uid: string, expected: string[] | undefined): Promise<void> {
+    const raw = await this.readTextIfExists(this.indexPath, MAX_INDEX_FILE_SIZE);
+    if (raw === undefined || !inspectIndexContent(raw).valid) throw new Error('DESKTOP_RULE_READBACK_FAILED');
+    const persisted = (JSON.parse(raw) as ProfileStoreData).profiles.find((item: Profile): boolean => item.uid === uid);
+    if (persisted === undefined || JSON.stringify(persisted.desktopRuleOverride) !== JSON.stringify(expected)) {
+      throw new Error('DESKTOP_RULE_READBACK_FAILED');
+    }
   }
 
   private async confirmDesktopOverrideSaved(uid: string, expected: Record<string, Object | undefined> | undefined): Promise<Profile> {
