@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { deviceInfo } from '@kit.BasicServicesKit';
 
 const STORE_NAME = 'clashh_settings';
 const KEY_DOMESTIC_DIRECT = 'domesticDirect';
@@ -12,6 +13,8 @@ export interface RuntimeCoreSettings {
   mode: string;
   /** 规则模式下是否补国内直连规则。 */
   domesticDirect: boolean;
+  /** 仅 PC 读取并下发的虚拟网卡 MTU，手机沿用固定 1400。 */
+  mtu?: number;
 }
 
 function normalizeMode(value: string): string {
@@ -28,8 +31,10 @@ export async function loadRuntimeSettings(context: common.Context): Promise<Runt
     const modeValue = await store.get('mode', '');
     const domesticValue = await store.get(KEY_DOMESTIC_DIRECT, true);
     const port = Number(portValue);
+    const desktopMtu = deviceInfo.deviceType === '2in1' ? Number(await store.get('desktopMtu', 1400)) : undefined;
     return {
-      mixedPort: port >= 1024 && port <= 65535 ? port : 7890,
+      mtu: desktopMtu === undefined ? undefined : (Number.isInteger(desktopMtu) && desktopMtu >= 1280 && desktopMtu <= 1500 ? desktopMtu : 1400),
+      mixedPort: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 7890,
       dns: String(dnsValue).trim(),
       mode: normalizeMode(String(modeValue)),
       domesticDirect: Boolean(domesticValue)

@@ -77,8 +77,27 @@ async function connectCore(client: ClashClient, context: common.UIAbilityContext
 // 首页预热与代理页刷新共用启动请求。系统许可可持续等待，但 UI 等待必须有上界。
 const PREVIEW_START_TIMEOUT_MS = 10000;
 let previewStart: Promise<void> | null = null;
+/** 电脑端可选的内核宿主连接器；仅在桌面入口注册，移动端不注册，继续由 VPN 扩展承载预览。 */
+export type CorePreviewConnector = (client: ClashClient, context: common.UIAbilityContext) => Promise<void>;
+let desktopPreviewConnector: CorePreviewConnector | null = null;
+
+export function setCorePreviewConnector(connector: CorePreviewConnector | null): void {
+  desktopPreviewConnector = connector;
+}
 
 async function startPreview(client: ClashClient, context: common.UIAbilityContext): Promise<void> {
+  // 电脑端不依赖 VPN 授权对话框即可访问真实内核：宿主与 UI 同进程，经同一条 LocalSocket 协议通信。
+  // 这里不使用手机端的预览扩展；虚拟网卡接入方式仍由 VpnControlService 单独处理。
+  if (desktopPreviewConnector !== null) {
+    try {
+      await desktopPreviewConnector(client, context);
+      return;
+    } catch (error) {
+      throw error as Error;
+    } finally {
+      previewStart = null;
+    }
+  }
   try {
     const want: Want = {
       bundleName: context.applicationInfo.name,
@@ -115,6 +134,27 @@ async function ensurePreviewConnected(client: ClashClient, context: common.UIAbi
   }
 }
 
+/** 桌面编辑器的预览校验，只调用 ValidConfig，绝不 Load 或 StartClash。 */
+export async function validateDesktopDraft(context: common.UIAbilityContext, content: string, leaseToken: number): Promise<void> {
+  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
+  const client = ClashClient.getInstance();
+  await ensurePreviewConnected(client, context);
+  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
+  const raw = await client.request(RpcMethod.ValidConfig, [content], 30000);
+  const result = JSON.parse(raw) as Record<string, string>;
+  // 原生解析错误可能含密钥、节点地址；不将未过滤的原始错误回显。
+  if (result['status'] !== 'valid') throw new Error('DESKTOP_YAML_CORE_INVALID');
+}
+
+/** 用户显式应用配置规则草稿；试加载不保存索引，调用方确认后才提交。 */
+export async function loadDesktopDraftRules(context: common.UIAbilityContext, profileUid: string,
+  ruleEnvelope: string, leaseToken: number): Promise<void> {
+  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
+  const client = ClashClient.getInstance();
+  await ensurePreviewConnected(client, context);
+  if (isProfileRestoreInProgress() || !ownsProfileLease(leaseToken)) throw new Error('subscription_operation_busy');
+  await client.request(RpcMethod.Load, [profileUid, ruleEnvelope], 30000);
+}
 /**
  * 首页预热：在用户还没点「连接」之前，先把 VPN 扩展进程拉起来、连上 Socket、
  * 并把当前配置 + 运行参数应用好。之后点连接只剩 StartClash（建 TUN），
@@ -158,4 +198,45 @@ export function warmUpCore(context: common.UIAbilityContext, profileUid: string)
       releaseProfileLease(token);
     }
   })();
+}
+
+
+export interface DesktopConfigPreview {
+  profileId: string;
+  revision: number;
+  source: string;
+  request: Record<string, Object | undefined> | null;
+  /** DNS is applied by a separate native updateDns operation after Load. */
+  postLoadDnsOverride: string;
+}
+
+/** Same host builder as Load, but never calls Load/updateConfig/start or writes profile selections. */
+export async function previewDesktopProfile(context: common.UIAbilityContext, profileUid: string,
+  ruleEnvelope: string = ''): Promise<DesktopConfigPreview> {
+  if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
+  const token = tryAcquireProfileLease();
+  if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
+  try {
+    const client = ClashClient.getInstance();
+    await ensurePreviewConnected(client, context);
+    if (!ownsProfileLease(token) || isProfileRestoreInProgress()) throw new Error(I18n.t('subscription_operation_busy'));
+    const settings = await loadRuntimeSettings(context);
+    const raw = await client.request(RpcMethod.PreviewProfile, [profileUid, ruleEnvelope, JSON.stringify(settings)], 30000);
+    return JSON.parse(raw) as DesktopConfigPreview;
+  } finally { releaseProfileLease(token); }
+}
+
+/** Returns the most recent successful downlink snapshot; null means no confirmed snapshot in this host. */
+export async function queryDesktopAppliedProfile(context: common.UIAbilityContext): Promise<DesktopConfigPreview> {
+  if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
+  const token = tryAcquireProfileLease();
+  if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
+  try {
+    const client = ClashClient.getInstance();
+    if (client.getState() !== ClashClientState.Connected) {
+      return { profileId: '', revision: 0, source: '', request: null, postLoadDnsOverride: '' };
+    }
+    if (!ownsProfileLease(token) || isProfileRestoreInProgress()) throw new Error(I18n.t('subscription_operation_busy'));
+    return JSON.parse(await client.request(RpcMethod.QueryAppliedProfile, [], 5000)) as DesktopConfigPreview;
+  } finally { releaseProfileLease(token); }
 }

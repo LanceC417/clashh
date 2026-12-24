@@ -1,4 +1,4 @@
-import { http } from '@kit.NetworkKit';
+import { http, connection } from '@kit.NetworkKit';
 
 // The current TUN installs only the IPv4 default route.
 export function parseExitIp(body: string): string {
@@ -59,27 +59,42 @@ export function parseExitInfo(body: string): ExitInfo {
   return { ip: parseExitIp(result.ip), location, place, flag, isp, asn: suffix };
 }
 
-export async function queryExitIp(backup: boolean = false, english: boolean = false): Promise<ExitInfo> {
-  const request = http.createHttp();
+export async function queryExitIp(backup: boolean = false, english: boolean = false, desktopPort: number = -1): Promise<ExitInfo> {
   try {
-    const url = backup ? 'https://checkip.amazonaws.com' : 'https://ipwho.is/?lang=' + (english ? 'en' : 'zh-CN');
-    const result = await request.request(url, {
-      method: http.RequestMethod.GET,
-      expectDataType: http.HttpDataType.STRING,
-      // A socket opened before a mode or node change may still use the old exit.
-      usingCache: false,
-      usingProtocol: http.HttpProtocol.HTTP1_1,
-      reuseConnections: false,
-      maxRedirects: 0,
-      connectTimeout: 6000,
-      readTimeout: 8000,
-      header: { 'Cache-Control': 'no-store', 'Connection': 'close' }
-    });
-    if (result.responseCode !== 200 || typeof result.result !== 'string') throw new Error('IP check failed');
-    if (backup) return { ip: parseExitIp(result.result), location: '', place: '', flag: '🌐', isp: '', asn: '' };
-    return parseExitInfo(result.result);
-  } finally {
-    request.destroy();
+    const request = http.createHttp();
+    try {
+      const url = backup ? 'https://checkip.amazonaws.com' : 'https://ipwho.is/?lang=' + (english ? 'en' : 'zh-CN');
+      const opts: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.STRING,
+        // A socket opened before a mode or node change may still use the old exit.
+        usingCache: false,
+        usingProtocol: http.HttpProtocol.HTTP1_1,
+        reuseConnections: false,
+        maxRedirects: 0,
+        connectTimeout: 6000,
+        readTimeout: 8000,
+        header: { 'Cache-Control': 'no-store', 'Connection': 'close' }
+      };
+      // 桌面回环代理显式走当前接入端口；TUN 使用系统接管路径，不跟随其它系统代理。
+      if (desktopPort >= 0) {
+        if (desktopPort === 0) opts.usingProxy = false;
+        else {
+          if (!Number.isInteger(desktopPort) || desktopPort > 65535) throw new Error('Invalid proxy port');
+          const proxy: connection.HttpProxy = { host: '127.0.0.1', port: desktopPort, exclusionList: [] };
+          opts.usingProxy = proxy;
+        }
+        opts.maxLimit = 128 * 1024;
+      }
+      const result = await request.request(url, opts);
+      if (result.responseCode !== 200 || typeof result.result !== 'string') throw new Error('IP check failed');
+      if (backup) return { ip: parseExitIp(result.result), location: '', place: '', flag: '🌐', isp: '', asn: '' };
+      return parseExitInfo(result.result);
+    } finally {
+      request.destroy();
+    }
+  } catch (error) {
+    throw error as Error;
   }
 }
 

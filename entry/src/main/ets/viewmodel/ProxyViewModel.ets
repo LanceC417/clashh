@@ -37,6 +37,13 @@ interface ChangeProxyResponse {
   message?: string;
 }
 
+/** UpdateProvider 返回值：只有内核明确返回 status="ok" 才算更新成功。 */
+interface UpdateProviderResponse {
+  status?: string;
+  error?: string;
+  message?: string;
+}
+
 /** 连接列表响应（mihomo /connections 结构） */
 interface ConnectionsPayload {
   connections?: ConnectionInfo[];
@@ -83,6 +90,8 @@ export const DELAY_STALE_AFTER_MS: number = 5 * 60 * 1000;
 /** 延迟着色阈值（ms），与 HomeProxySection 一致；本文件导出给代理页复用。 */
 export const DELAY_GOOD_MS: number = 280;
 export const DELAY_FAIR_MS: number = 660;
+/** UpdateProvider 同步拉取订阅的客户端等待上限；不提前把仍在下载的内核请求误报为失败。 */
+export const PROVIDER_UPDATE_TIMEOUT_MS: number = 120000;
 
 /** 延迟展示状态：测速中 / 新鲜 / 陈旧 / 超时 / RPC 失败 / 从未测过。 */
 export type DelayDisplayState = 'testing' | 'fresh' | 'stale' | 'timeout' | 'error' | 'unknown';
@@ -159,6 +168,34 @@ export function parseChangeProxyResult(raw: string): void {
     detail = I18n.t('proxy_switch_unconfirmed');
   }
   throw new Error(detail);
+}
+
+/**
+ * 严格校验 UpdateProvider 返回值。
+ * 契约：内核完成真实拉取后返回 {"status":"ok"}；失败由 RPC 抛真实错误。
+ * 空串、无法解析、缺少明确 ok 的返回都不算成功，优先保留内核 error/message 原文。
+ */
+export function parseUpdateProviderResult(raw: string): void {
+  const text = raw.trim();
+  let parsed: Object | null | undefined = undefined;
+  try {
+    parsed = JSON.parse(text) as Object | null;
+  } catch (error) {
+    throw new Error('供应商更新未确认：内核返回了无法解析的结果');
+  }
+  if (parsed === undefined || parsed === null || typeof parsed !== 'object') {
+    throw new Error('供应商更新未确认：内核返回了异常结果');
+  }
+  const data = parsed as UpdateProviderResponse;
+  if (data.status === 'ok') return;
+  let detail = '';
+  if (typeof data.error === 'string') {
+    detail = data.error;
+  } else if (typeof data.message === 'string') {
+    detail = data.message;
+  }
+  if (detail.trim().length > 0) throw new Error(detail);
+  throw new Error('供应商更新未确认：内核未返回 ok 状态');
 }
 
 
@@ -342,6 +379,8 @@ export class DelayTestBook {
     this.lastValues[key] = delay > 0 || delay === DELAY_PROBE_ERROR ? delay : -1;
     return true;
   }
+
+  completedToken(key: string): number { return this.tokenOf(this.appliedToken[key]); }
 
   lastValue(key: string): number {
     return typeof this.lastValues[key] === 'number' ? this.lastValues[key] : -1;
@@ -847,6 +886,42 @@ export class ProxyViewModel {
     this.notify();
   }
 
+  /**
+   * 通过真实 UpdateProvider RPC 同步拉取一次供应商资源。
+   * 只有 RPC 成功且返回 status="ok" 才继续；失败直接抛出真实错误，不改本地状态、不伪造成功。
+   * 成功后作废旧列表、清空过期的本地测速记录并回读内核真实的代理组/节点。
+   * 返回代理组回读是否成功；资源更新本身已被内核确认，回读失败只影响展示的新鲜度。
+   */
+  async updateProvider(name: string): Promise<boolean> {
+    const providerName = name.trim();
+    if (providerName.length === 0) {
+      throw new Error('缺少供应商名称');
+    }
+    const client = this.client;
+    const raw = await client.request(RpcMethod.UpdateProvider, [providerName], PROVIDER_UPDATE_TIMEOUT_MS);
+    parseUpdateProviderResult(raw);
+    // 内核已确认更新。作废更新前发出的列表查询，避免旧节点/旧延迟晚到覆盖新资源。
+    const epoch = ++this.refreshEpoch;
+    this.loading = false;
+    this.waitingForCore = false;
+    this.error = '';
+    this.delays = {};
+    this.delayAt = {};
+    this.delayBook.reset();
+    this.syncTesting();
+    this.testingGroup = '';
+    this.notify();
+    let refreshed = true;
+    try {
+      await this.queryGroups(epoch, client);
+    } catch (error) {
+      refreshed = false;
+      console.warn('[ProxyViewModel] 资源更新后刷新代理组失败: ' + (error as Error).message);
+    }
+    this.notify();
+    return refreshed;
+  }
+
   /** 本地立即落地选择：组对象与 proxies 映射引用同一批对象。 */
   private applySelectionLocally(groupName: string, proxyName: string): void {
     for (let i = 0; i < this.groups.length; i++) {
@@ -857,7 +932,7 @@ export class ProxyViewModel {
   }
 
   /** REJECT deliberately blocks connections and has no measurable latency. */
-  private canProbe(name: string): boolean {
+  canProbe(name: string): boolean {
     const type = this.proxies[name]?.type ?? '';
     return name !== 'REJECT' && name !== 'REJECT-DROP' && type !== 'Reject' && type !== 'RejectDrop';
   }
@@ -944,8 +1019,9 @@ export class ProxyViewModel {
   testingGroup: string = '';
 
   /** Rolling workers release each result as it arrives; only individual probes can fail. */
-  async testGroup(group: ProxyGroup): Promise<void> {
-    if (this.testingGroup.length > 0) return;
+  async testGroup(group: ProxyGroup): Promise<Record<string, number>> {
+    const results: Record<string, number> = {};
+    if (this.testingGroup.length > 0) return results;
     const names: string[] = [];
     const seen: Set<string> = new Set();
     for (const name of group.all) {
@@ -954,7 +1030,7 @@ export class ProxyViewModel {
         names.push(name);
       }
     }
-    if (names.length === 0) return;
+    if (names.length === 0) return results;
     const run = ++this.delayGroupRun;
     const token = this.delayBook.beginMany(names);
     const guarded = this.context !== null;
@@ -999,6 +1075,12 @@ export class ProxyViewModel {
         this.notify();
       }
     }
+    if (run === this.delayGroupRun) {
+      for (const name of names) {
+        if (this.delayBook.completedToken(name) === token) results[name] = this.delayBook.lastValue(name);
+      }
+    }
+    return results;
   }
 
   /** Stop scheduling on page departure/profile switch. Already-started probes may finish in the core. */

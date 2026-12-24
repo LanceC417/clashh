@@ -1,8 +1,11 @@
 import { waitForNetworkEvidence } from '../service/VpnPresence';
 // ClashVpnAbility：系统 VPN 扩展与 mihomo 内核的宿主进程。
 
-import { VpnExtensionAbility, socket } from '@kit.NetworkKit';
+import { VpnExtensionAbility, socket, vpnExtension } from '@kit.NetworkKit';
 import { Want, common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { applyDesktopRuleOverride, validDesktopRuleOverride } from '../utils/DesktopRuleOverride';
+import { applyDesktopConfigOverride, validDesktopConfigOverride } from '../utils/DesktopConfigOverride';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sanitizeSubscriptionConfig } from '../utils/ConfigSanitizer';
@@ -59,8 +62,10 @@ const getMemory: () => Promise<string> = Native.getMemory;
 const getRequestList: () => string = Native.getRequestList;
 const clearRequestList: () => void = Native.clearRequestList;
 const updateDns: (dnsList: string) => Promise<void> = Native.updateDns;
-const startLog: (callback: (message: string, value: string) => void) => void = Native.startLog;
+const startLog: () => void = Native.startLog;
 const stopLog: () => void = Native.stopLog;
+const drainLogs: (maxItems?: number, maxBytes?: number) => string = Native.drainLogs;
+const updateProvider: (name: string) => Promise<void> = Native.updateProvider;
 
 console.info('[NativeBridge] NAPI 导出数量: ' + Object.keys(Native).length.toString());
 
@@ -97,11 +102,25 @@ interface TunnelStateResponse {
   profileId: string;
   /** 当前已应用的运行参数签名（mode + mixedPort + domesticDirect），变了才需要重载配置。 */
   optionsSig: string;
+  /** 仅本机代理监听器（无 TUN）的运行态；与虚拟网卡 running 分开报告。 */
+  localRunning?: boolean;
+  localStartedAt?: number;
+  localMixedPort?: number;
+  configRevision?: number;
+}
+
+interface LocalProxyStateResponse {
+  status: string;
+  running: boolean;
+  profileId: string;
+  startedAt: number;
+  mixedPort: number;
+  listenAddress: string;
 }
 
 /** 影响配置内容的运行参数签名：只包含 loadProfile 会合并进配置的字段。 */
 function optionsSignature(state: OptionState): string {
-  return JSON.stringify([state.mode ?? '', state.mixedPort ?? 0, state.domesticDirect !== false]);
+  return JSON.stringify([state.mode ?? '', state.mixedPort ?? 0, state.domesticDirect !== false, state.mtu ?? 1400]);
 }
 
 /** QueryProxyGroup 响应：ClashBox 内核返回裸代理表，这里包装出真实模式。 */
@@ -126,6 +145,8 @@ interface OptionState {
   dns?: string;
   /** 规则模式下是否补国内直连规则；undefined 视为开启。 */
   domesticDirect?: boolean;
+  /** 仅电脑端；VPN 网卡与内核保持一致，运行时不得热修改。 */
+  mtu?: number;
 }
 
 interface ConfigExtendedParams {
@@ -156,6 +177,8 @@ interface GeoResource {
 interface ListenerStartStatus {
   ok: boolean;
   reason?: string;
+  /** 原生自检实际使用的 mixed 端口；旧内核不返回时由选项端口兜底。 */
+  mixedPort?: number;
 }
 
 interface ConfigStatusResult {
@@ -271,16 +294,52 @@ function listenerStartStatus(value: boolean | string): ListenerStartStatus {
     const rawReason: string | undefined = parsed.reason;
     return {
       ok: parsed.ok === true,
-      reason: rawReason !== undefined ? localizeListenerReason(rawReason) : undefined
+      reason: rawReason !== undefined ? localizeListenerReason(rawReason) : undefined,
+      mixedPort: typeof parsed.mixedPort === 'number' && parsed.mixedPort > 0 ? parsed.mixedPort : undefined
     };
   } catch (error) {
     return { ok: false, reason: I18n.t('core_listener_status_unparseable') };
   }
 }
 
+/**
+ * 预编译内核的 startListener 成功时仅返回 true，不携带端口。TCP 三次握手只能说明
+ * 端口在监听，不能证明代理入口可用；因此仅对本机回环执行 SOCKS5 无认证方法协商，
+ * 必须收到 05 00 的协议应答才报告成功，随后立即关闭探测连接。
+ */
+async function probeLoopbackListener(port: number): Promise<boolean> {
+  if (port < 1 || port > 65535) {
+    return false;
+  }
+  const probe: socket.TCPSocket = socket.constructTCPSocketInstance();
+  let handshakeTimer: number = -1;
+  let accepted: boolean = false;
+  try {
+    await probe.connect({ address: { address: '127.0.0.1', port: port, family: 1 }, timeout: 1500 });
+    const handshake: Promise<boolean> = new Promise<boolean>((resolve: (ok: boolean) => void): void => {
+      probe.on('message', (info: socket.SocketMessageInfo): void => {
+        const reply: Uint8Array = new Uint8Array(info.message);
+        if (reply.length >= 2) {
+          resolve(reply[0] === 5 && reply[1] === 0);
+        }
+      });
+      handshakeTimer = setTimeout((): void => { resolve(false); }, 1500);
+    });
+    await probe.send({ data: new Uint8Array([5, 1, 0]).buffer });
+    accepted = await handshake;
+  } catch (_) {
+    accepted = false;
+  }
+  if (handshakeTimer !== -1) clearTimeout(handshakeTimer);
+  try { await probe.close(); } catch (_) {}
+  return accepted;
+}
+
 interface ProfileSelectionEntry {
   uid: string;
   proxySelected?: Record<string, string>;
+  desktopRuleOverride?: string[];
+  desktopConfigOverride?: Record<string, Object | undefined>;
 }
 
 interface ProfileSelectionStore {
@@ -322,12 +381,16 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
 }
 
 /** 在 VPN 扩展进程内直接分发 RPC 到 Go NAPI，避免重复的第二层 Unix Socket。 */
-class ClashVpnServiceImpl extends ClashVpnService {
+export class ClashVpnServiceImpl extends ClashVpnService {
   private coreInitialized: boolean = false;
   private coreVersion: string = '';
   private readonly mutationQueue: VpnMutationQueue = new VpnMutationQueue();
   private running: boolean = false;
   private startedAt: number = 0;
+  /** 仅本机代理（无 TUN）的真实运行态，必须与原生 listener 的启停结果一致。 */
+  private localListenerRunning: boolean = false;
+  private localStartedAt: number = 0;
+  private localMixedPort: number = 0;
   private trafficSessionAnchor: SessionAnchor | null = null;
   private optionState: OptionState = {};
   private loadedProfileId: string = '';
@@ -342,10 +405,31 @@ class ClashVpnServiceImpl extends ClashVpnService {
   private currentMode: string = '';
   private profileCacheKey: string = '';
   private matchTarget: string = '';
+  private configRevision: number = 0;
+  private appliedConfigRequest: string = '';
+  private appliedDnsOverride: string = '';
+
+  /**
+   * 日志采用有界原生环形缓冲 + 本线程轮询拉取。旧 libflclash.so 的 TSFN
+   * 回调会跨线程传递失效的 napi_value；新桥不再创建任何 JS 回调。
+   */
+  private logPollTimer: number = -1;
+  private logPollClient: socket.LocalSocketConnection | null = null;
+  private logPollBusy: boolean = false;
+  private logPollEpoch: number = 0;
 
   constructor(context: common.Context) {
     super(context);
     this.monthlyTraffic = new MonthlyTrafficRecorder(context);
+  }
+
+  /** 订阅者断开或服务销毁时立即停掉轮询与原生日志订阅，不能等下一次显式 Stop。 */
+  override releaseClient(clientId: number): void {
+    const active: socket.LocalSocketConnection | null = this.logPollClient;
+    if (active !== null && active.clientId === clientId) {
+      this.stopObservingLogs();
+    }
+    super.releaseClient(clientId);
   }
 
   async init(): Promise<void> {
@@ -405,8 +489,11 @@ class ClashVpnServiceImpl extends ClashVpnService {
     const lap = (label: string): void => {
       console.info(TAG, '[timing] nativeStop.' + label + ' +' + String(Date.now() - t0) + 'ms');
     };
-    stopLog();
+    this.stopObservingLogs();
     lap('log');
+    if (this.localListenerRunning) {
+      this.stopLocalProxy();
+    }
     pauseSocketProtection(false);
     if (this.running) {
       this.captureMonthlyTraffic();
@@ -508,8 +595,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
     // 等配置应用完成，否则会改到上一份代理组。测速和状态查询不排队。
     switch (method) {
       case RpcMethod.Load:
+      case RpcMethod.PreviewProfile:
+      case RpcMethod.QueryAppliedProfile:
       case RpcMethod.StartClash:
       case RpcMethod.StopClash:
+      case RpcMethod.StartLocalProxy:
+      case RpcMethod.StopLocalProxy:
       case RpcMethod.SetOptionState:
       case RpcMethod.SetSystemDns:
       case RpcMethod.ChangeProxy:
@@ -527,20 +618,31 @@ class ClashVpnServiceImpl extends ClashVpnService {
       case RpcMethod.QueryTunnelState:
         // 首页已经查询系统网卡。独立返回扩展自身状态，不把同一系统快照重复计为两份证据。
         if (request.params[0] === 'core-only') {
-          return JSON.stringify({ running: this.running });
+          return JSON.stringify({ running: this.running, localRunning: this.localListenerRunning });
         }
         const systemVpnActive = await isOwnVpnActive();
         return JSON.stringify({
           running: this.running && systemVpnActive !== false,
           profileId: this.loadedProfileId,
-          optionsSig: this.loadedOptionsSig
+          optionsSig: this.loadedOptionsSig,
+          configRevision: this.configRevision,
+          localRunning: this.localListenerRunning,
+          localStartedAt: this.localListenerRunning ? this.localStartedAt : 0,
+          localMixedPort: this.localListenerRunning ? this.localMixedPort : 0
         } as TunnelStateResponse);
+      case RpcMethod.StartLocalProxy:
+        return await this.startLocalProxy();
+      case RpcMethod.StopLocalProxy:
+        return this.stopLocalProxy();
       case RpcMethod.QueryTrafficTotal:
         return getTotalTraffic();
       case RpcMethod.QueryProxyGroup:
         return this.queryProxyGroups();
       case RpcMethod.QueryProviders:
         return getExternalProviders();
+      case RpcMethod.UpdateProvider:
+        await updateProvider(this.stringParam(request, 0, '订阅资源名称'));
+        return '{"status":"ok"}';
       case RpcMethod.ChangeProxy:
         const changeResult: string = await changeProxy(JSON.stringify({
           'group-name': this.stringParam(request, 0, I18n.t('rpc_param_group')),
@@ -565,7 +667,19 @@ class ClashVpnServiceImpl extends ClashVpnService {
         closeConnections();
         return '{"status":"ok"}';
       case RpcMethod.Load:
-        return this.loadProfile(this.stringParam(request, 0, I18n.t('rpc_param_profile')));
+        return this.loadProfile(this.stringParam(request, 0, I18n.t('rpc_param_profile')), '',
+          typeof request.params[1] === 'string' ? request.params[1] as string : '');
+      case RpcMethod.PreviewProfile:
+        if (deviceInfo.deviceType !== '2in1') throw new Error('DESKTOP_PREVIEW_UNSUPPORTED');
+        const previewId = this.stringParam(request, 0, I18n.t('rpc_param_profile'));
+        if (!/^[A-Za-z0-9_-]+$/.test(previewId)) throw new Error('DESKTOP_PREVIEW_PROFILE_INVALID');
+        const previewOptions = JSON.parse(this.stringParam(request, 2, 'runtime options')) as OptionState;
+        if (previewOptions === null || typeof previewOptions !== 'object') throw new Error('DESKTOP_PREVIEW_OPTIONS_INVALID');
+        this.validateDesktopOptions(previewOptions);
+        return this.loadProfile(previewId, '', typeof request.params[1] === 'string' ? request.params[1] as string : '', true, previewOptions);
+      case RpcMethod.QueryAppliedProfile:
+        if (deviceInfo.deviceType !== '2in1') throw new Error('DESKTOP_PREVIEW_UNSUPPORTED');
+        return this.configPreviewResponse(this.appliedConfigRequest, this.loadedProfileId, this.appliedDnsOverride, 'applied-request');
       case RpcMethod.StartClash:
         return this.startCore();
       case RpcMethod.StopClash:
@@ -582,7 +696,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
         this.observeLogs(client);
         return '{"status":"ok"}';
       case RpcMethod.StopLogObserver:
-        stopLog();
+        this.stopObservingLogs();
         return '{"status":"ok"}';
       case RpcMethod.VpnOptions:
         return getVpnOptions();
@@ -590,19 +704,22 @@ class ClashVpnServiceImpl extends ClashVpnService {
         hilog.info(0x0000, TAG, '[timing] options.enter +0ms');
         const optionState = this.stringParam(request, 0, I18n.t('rpc_param_options'));
         const options = JSON.parse(optionState) as OptionState;
+        this.validateDesktopOptions(options);
+        if (this.running && deviceInfo.deviceType === '2in1' && options.mtu !== undefined && options.mtu !== (this.optionState.mtu ?? 1400)) throw new Error('DESKTOP_MTU_RECONNECT_REQUIRED');
         const previousState = this.optionState;
         const nextState: OptionState = {
           mode: options.mode ?? this.optionState.mode,
           mixedPort: options.mixedPort ?? this.optionState.mixedPort,
           dns: options.dns ?? this.optionState.dns,
-          domesticDirect: options.domesticDirect ?? this.optionState.domesticDirect
+          domesticDirect: options.domesticDirect ?? this.optionState.domesticDirect,
+          mtu: deviceInfo.deviceType === '2in1' ? (options.mtu ?? this.optionState.mtu) : undefined
         };
         // 第二个参数为 true 时表示「调用方马上会自己 Load」，
         // 不要在这里顺手重载一次，否则连接流程会连做两次配置解析（实测多花 1.3s）。
         const skipReload = request.params.length > 1 && request.params[1] === true;
         const shouldReload = !skipReload && this.coreInitialized && this.loadedProfileId.length > 0 &&
           (options.mode !== undefined || options.mixedPort !== undefined ||
-            options.domesticDirect !== undefined);
+            options.domesticDirect !== undefined || options.mtu !== undefined);
         let stateApplied = false;
         try {
           let inheritedGlobalExit = '';
@@ -618,6 +735,8 @@ class ClashVpnServiceImpl extends ClashVpnService {
             await this.loadProfile(this.loadedProfileId, inheritedGlobalExit);
           } else if (this.coreInitialized && options.dns !== undefined) {
             await updateDns(options.dns);
+            this.appliedDnsOverride = options.dns;
+            this.configRevision++;
           }
           return '{"status":"ok"}';
         } catch (error) {
@@ -639,6 +758,8 @@ class ClashVpnServiceImpl extends ClashVpnService {
           throw new Error(I18n.t('rpc_dns_must_be_string'));
         }
         await updateDns(dnsOverride);
+        this.appliedDnsOverride = dnsOverride;
+        this.configRevision++;
         return '{"status":"ok"}';
       case RpcMethod.GetVersion:
         return JSON.stringify({
@@ -699,8 +820,82 @@ class ClashVpnServiceImpl extends ClashVpnService {
     throw new Error(I18n.t('global_exit_unavailable'));
   }
 
+  private resetLocalProxyState(): void {
+    this.localListenerRunning = false;
+    this.localStartedAt = 0;
+    this.localMixedPort = 0;
+  }
+
+  private localProxyState(): string {
+    const state: LocalProxyStateResponse = {
+      status: 'ok',
+      running: this.localListenerRunning,
+      profileId: this.loadedProfileId,
+      startedAt: this.localListenerRunning ? this.localStartedAt : 0,
+      mixedPort: this.localListenerRunning ? this.localMixedPort : 0,
+      listenAddress: '127.0.0.1'
+    };
+    return JSON.stringify(state);
+  }
+
+  /**
+   * 电脑端仅本机代理：不申请 VPN 授权、不创建或附加 TUN，只运行已加载配置的
+   * 回环 HTTP/SOCKS 监听器。出站不受 VPN protect 回调约束（保护回调仅对 TUN
+   * 回环防护必需），因此先清理上一次 TUN 可能留下的强制保护状态。
+   */
+  private async startLocalProxy(): Promise<string> {
+    await this.init();
+    if (this.running) {
+      throw new Error('本地代理未启动：虚拟网卡正在运行');
+    }
+    if (this.localListenerRunning) {
+      return this.localProxyState();
+    }
+    const profileId = this.loadedProfileId;
+    if (profileId.length === 0) {
+      throw new Error('本地代理未启动：请先选择并加载配置');
+    }
+    pauseSocketProtection(true);
+    const rawListenerResult: boolean | string = startListener();
+    const listenerStatus = listenerStartStatus(rawListenerResult);
+    if (!listenerStatus.ok) {
+      try { stopListener(); } catch (_) {}
+      this.resetLocalProxyState();
+      const reason = listenerStatus.reason && listenerStatus.reason.length > 0 ? '：' + listenerStatus.reason : '';
+      throw new Error('本地代理启动失败' + reason);
+    }
+    // 旧版预编译桥只返回布尔值，端口取自已应用的运行参数；无论返回值形式如何，
+    // 都以真实回环协议握手确认入口可用，失败则收回本次启动的监听器，不报告已连接。
+    const port = listenerStatus.mixedPort ?? this.optionState.mixedPort ?? 0;
+    const listening = port > 0 && port <= 65535 ? await probeLoopbackListener(port) : false;
+    if (this.running || this.loadedProfileId !== profileId || !listening) {
+      try { stopListener(); } catch (_) {}
+      this.resetLocalProxyState();
+      throw new Error(listening ? '本地代理启动失败：内核状态已变化' : '本地代理启动失败：内核未通过回环 SOCKS5 握手确认入口可用');
+    }
+    this.localListenerRunning = true;
+    this.localStartedAt = Date.now();
+    this.localMixedPort = port;
+    return this.localProxyState();
+  }
+
+  /** 仅停止本机监听器；保留已加载配置与 RPC 服务，供下一次安全重启。 */
+  private stopLocalProxy(): string {
+    try {
+      if (this.localListenerRunning) {
+        stopListener();
+      }
+    } finally {
+      this.resetLocalProxyState();
+    }
+    return this.localProxyState();
+  }
+
   private async startCore(): Promise<string> {
     await this.init();
+    if (this.localListenerRunning) {
+      throw new Error('虚拟网卡未启动：请先断开当前本地代理');
+    }
     if (this.running) {
       const systemVpnActive = await isOwnVpnActive();
       if (systemVpnActive !== false) {
@@ -875,13 +1070,37 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
   }
 
+  private validateDesktopOptions(options: OptionState): void {
+    if (deviceInfo.deviceType !== '2in1') return;
+    if (options.mtu !== undefined && (!Number.isInteger(options.mtu) || options.mtu < 1280 || options.mtu > 1500)) throw new Error('DESKTOP_MTU_RANGE');
+    if (options.mixedPort !== undefined && (!Number.isInteger(options.mixedPort) || options.mixedPort < 1024 || options.mixedPort > 65535)) throw new Error('PORT_RANGE');
+    if (options.mode !== undefined && !['', 'rule', 'global', 'direct'].includes(options.mode)) throw new Error('DESKTOP_PREVIEW_OPTIONS_INVALID');
+  }
+
+  protected buildVpnConfig(): vpnExtension.VpnConfig {
+    const config = super.buildVpnConfig();
+    if (deviceInfo.deviceType === '2in1') config.mtu = this.optionState.mtu ?? 1400;
+    return config;
+  }
+
+  /** 有界只读快照；不落盘、不写日志，也不冒充内核内部规范化状态。 */
+  private configPreviewResponse(encoded: string, profileId: string, dnsOverride: string, source: string): string {
+    // RPC 单帧上限 1 MiB；JSON 再编码及 UTF-8 有额外开销，大配置明确拒绝而非截断。
+    if (encoded.length > 200000 || dnsOverride.length > 8192) throw new Error('DESKTOP_PREVIEW_TOO_LARGE');
+    const request: Object | null = encoded.length > 0 ? JSON.parse(encoded) as Object : null;
+    return JSON.stringify({ profileId: profileId, revision: this.configRevision, source: source,
+      request: request, postLoadDnsOverride: dnsOverride });
+  }
+
   /** 将仓库中的 YAML 转成 ClashBox 内核接受的 RawConfig，并立即应用。 */
-  private async loadProfile(profileId: string, inheritedGlobalExit: string = ''): Promise<string> {
+  private async loadProfile(profileId: string, inheritedGlobalExit: string = '', desktopRulesEnvelope: string = '',
+    previewOnly: boolean = false, previewOptions?: OptionState): Promise<string> {
+    const options: OptionState = previewOptions ?? this.optionState;
     const t0 = Date.now();
     const lap = (label: string): void => {
       console.info(TAG, '[timing] load.' + label + ' +' + String(Date.now() - t0) + 'ms');
     };
-    await this.init();
+    if (!previewOnly) await this.init();
     lap('init');
     const profilePath = `${this.context.filesDir}/profiles/${profileId}.yaml`;
     let yamlContent = '';
@@ -909,10 +1128,36 @@ class ClashVpnServiceImpl extends ClashVpnService {
     if (!rawConfig || typeof rawConfig !== 'object') {
       throw new Error(I18n.t('vpn_profile_invalid_yaml'));
     }
-    sanitizeSubscriptionConfig(rawConfig, this.optionState.mixedPort ?? 0);
+    lap('parseYaml');
+    if (deviceInfo.deviceType === '2in1') {
+      let desktopRules: string[] | undefined;
+      let desktopConfig: Record<string, Object | undefined> | undefined;
+      if (desktopRulesEnvelope.length > 0) {
+        const envelope = JSON.parse(desktopRulesEnvelope) as ProfileSelectionEntry;
+        desktopRules = envelope.desktopRuleOverride;
+        desktopConfig = envelope.desktopConfigOverride;
+      } else {
+        try {
+          const content = await fileIo.readText(this.context.filesDir + '/profiles/index.json');
+          const store = JSON.parse(content) as ProfileSelectionStore;
+          const entry = store.profiles.find((item: ProfileSelectionEntry) => item.uid === profileId);
+          desktopRules = entry?.desktopRuleOverride;
+          desktopConfig = entry?.desktopConfigOverride;
+        } catch (_) {
+          throw new Error('DESKTOP_RULE_INDEX_UNREADABLE');
+        }
+      }
+      if (!validDesktopRuleOverride(desktopRules)) throw new Error('DESKTOP_RULE_OVERRIDE_INVALID');
+      applyDesktopRuleOverride(rawConfig, desktopRules);
+      if (!validDesktopConfigOverride(desktopConfig)) throw new Error('DESKTOP_CONFIG_OVERRIDE_INVALID');
+      applyDesktopConfigOverride(rawConfig, desktopConfig);
+    } else if (desktopRulesEnvelope.length > 0) {
+      throw new Error('DESKTOP_RULE_OVERRIDE_UNSUPPORTED');
+    }
+    sanitizeSubscriptionConfig(rawConfig, options.mixedPort ?? 0);
     // 参考内核并不导出 setState，运行参数应在加载配置时合并，
     // 避免 VPN 扩展因引用不存在的 NAPI 函数而整个加载失败。
-    let appliedMode = (this.optionState.mode || String(rawConfig['mode'] ?? '')).trim().toLowerCase();
+    let appliedMode = (options.mode || String(rawConfig['mode'] ?? '')).trim().toLowerCase();
     if (appliedMode !== 'rule' && appliedMode !== 'global' && appliedMode !== 'direct') {
       appliedMode = 'rule';
     }
@@ -944,6 +1189,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     tunConfig['dns-hijack'] = ['any:53', 'tcp://any:53'];
     tunConfig['auto-route'] = false;
     tunConfig['auto-detect-interface'] = false;
+    if (deviceInfo.deviceType === '2in1') tunConfig['mtu'] = options.mtu ?? 1400;
     rawConfig['tun'] = tunConfig;
     // DNS 只有在“开启 + 配了 nameserver”时才算可用。
     // 机场订阅常见 dns.enable: false（本例就是），此时内核退回系统解析器；
@@ -970,7 +1216,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
 
     // 国内直连规则只在规则模式生效，开启后优先于宽泛国内分类规则。
-    if (appliedMode === 'rule' && this.optionState.domesticDirect !== false) {
+    if (appliedMode === 'rule' && options.domesticDirect !== false) {
       this.injectDomesticDirectRules(rawConfig);
     }
 
@@ -998,6 +1244,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     lap('selectedMap');
     const encodedRequest: string = JSON.stringify(updateRequest);
     lap('stringify');
+    if (previewOnly) return this.configPreviewResponse(encodedRequest, profileId, options.dns ?? '', 'prepared-request');
     // Keep global cumulative counters mapped to the actually running profile.
     // Bytes during an async profile handoff are ambiguous; do not attribute them speculatively.
     const changingProfile = this.running && this.monthlyAppliedProfileId !== profileId;
@@ -1058,6 +1305,9 @@ class ClashVpnServiceImpl extends ClashVpnService {
     this.loadedProfileId = profileId;
     // 记下这份配置是按哪组运行参数生成的，连接时用它判断能不能跳过重载。
     this.loadedOptionsSig = optionsSignature(this.optionState);
+    this.configRevision++;
+    this.appliedConfigRequest = encodedRequest;
+    this.appliedDnsOverride = this.optionState.dns ?? '';
     return '{"status":"ok"}';
   }
 
@@ -1162,15 +1412,58 @@ class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private observeLogs(client: socket.LocalSocketConnection): void {
-    startLog((_message: string, value: string) => {
-      this.sendClient(client, {
-        key: 0,
-        method: RpcMethod.SetLogObserver,
-        result: value
-      }).catch((error: Error) => {
-        console.error(TAG, '推送日志失败: ' + error.message);
+    // 切换订阅者时先让旧一代失效，避免旧 drain 的异步发送串入新订阅。
+    this.stopObservingLogs();
+    const epoch: number = this.logPollEpoch;
+    this.logPollClient = client;
+    this.logPollBusy = false;
+    startLog();
+    this.logPollTimer = setInterval((): void => {
+      this.pollNativeLogs(epoch).catch((error: Error): void => {
+        console.error(TAG, '拉取内核日志失败: ' + error.message);
       });
+    }, 200);
+    // 首帧立即拉取，随后由定时器分批排空；不阻塞本次 RPC 的应答。
+    this.pollNativeLogs(epoch).catch((error: Error): void => {
+      console.error(TAG, '拉取内核日志失败: ' + error.message);
     });
+  }
+
+  /** 把原生日志按现有单条推送契约转发给界面；没有订阅时不能继续向旧客户端发送。 */
+  private async pollNativeLogs(epoch: number): Promise<void> {
+    if (epoch !== this.logPollEpoch || this.logPollBusy || this.logPollClient === null) return;
+    const target: socket.LocalSocketConnection = this.logPollClient;
+    this.logPollBusy = true;
+    try {
+      // 单次最多 64 条 / 128KiB；每帧仅一条日志，远低于 RPC 帧上限。
+      const raw: string = drainLogs(64, 131072);
+      if (epoch !== this.logPollEpoch || raw.length === 0 || raw === '[]') return;
+      const batch: Object[] = JSON.parse(raw) as Object[];
+      for (let i = 0; i < batch.length; i++) {
+        if (epoch !== this.logPollEpoch) return;
+        const encoded: string = JSON.stringify(batch[i]);
+        await this.sendClient(target, {
+          key: 0,
+          method: RpcMethod.SetLogObserver,
+          result: encoded
+        });
+      }
+    } catch (error) {
+      console.error(TAG, '拉取内核日志失败: ' + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (epoch === this.logPollEpoch) this.logPollBusy = false;
+    }
+  }
+
+  private stopObservingLogs(): void {
+    this.logPollEpoch++;
+    if (this.logPollTimer !== -1) {
+      clearInterval(this.logPollTimer);
+      this.logPollTimer = -1;
+    }
+    this.logPollClient = null;
+    this.logPollBusy = false;
+    stopLog();
   }
 
   private stringParam(request: RpcRequest, index: number, name: string): string {

@@ -7,11 +7,11 @@ import { http } from '@kit.NetworkKit';
 import { I18n, Profile, ProfileType, SubscriptionInfo } from 'proxy_core';
 import { convertShareLinks, isShareLinkPayload, ShareLinkResult } from './ShareLinkParser';
 import {
-  checkDownloadSize, inspectConfigContentAsync, inspectIndexContent, inspectSubscriptionUrl, parseContentLength, planIndexRecovery, subscriptionResponseIssue,
+  checkDownloadSize, inspectConfigContentAsync, parseConfigContentAsync, inspectIndexContent, inspectSubscriptionUrl, parseContentLength, planIndexRecovery, subscriptionResponseIssue,
   RecoveredProfile
 } from './ProfileInput';
 import { ProfileOperationQueue, parseSubscriptionQuota, shouldCheckSubscription } from './SubscriptionPolicy';
-import { ensureCoreProfile, awaitWarmUp, resetWarmUp } from './CoreSession';
+import { ensureCoreProfile, awaitWarmUp, resetWarmUp, validateDesktopDraft, loadDesktopDraftRules } from './CoreSession';
 import { isProfileRestoreInProgress, beginProfileRestore, endProfileRestore } from './BackupRestoreGate';
 import { VpnControlService } from './VpnControlService';
 import { VpnSessionStore } from './VpnSessionStore';
@@ -19,6 +19,10 @@ import { isOwnVpnActive } from './VpnNetworkStatus';
 import { sanitizeLogPayload } from './DiagSanitize';
 import { validBackupProfile } from './BackupFormat';
 import { tryAcquireProfileLease, ownsProfileLease, releaseProfileLease } from './ProfileOperationLease';
+import { applyDesktopRuleOverride, validDesktopRuleOverride } from '../utils/DesktopRuleOverride';
+import { applyDesktopConfigOverride, validDesktopConfigOverride } from '../utils/DesktopConfigOverride';
+import { sanitizeSubscriptionConfig } from '../utils/ConfigSanitizer';
+import { loadDesktopDraftMixedPort } from '../desktop/DesktopConfigDraft';
 import { RetiredTrafficProfile, recordRetiredTrafficProfiles } from './MonthlyTrafficRecorder';
 
 export interface ProfileStoreData {
@@ -223,6 +227,233 @@ export class ProfileRepository {
         }
       });
     } finally { endProfileRestore(); }
+  }
+
+  /** 手动创建或将订阅另存为独立本地配置；不改远程原文，不自动连接。 */
+  async createDesktopLocal(name: string, content: string): Promise<Profile> {
+    return profileQueue.run(async (): Promise<Profile> => {
+      return this.withMutation(async (leaseToken: number): Promise<Profile> => {
+        if (isProfileRestoreInProgress()) throw new Error(I18n.t('backup_requires_offline'));
+        const title = name.trim();
+        if (title.length === 0 || title.length > 80) throw new Error('DESKTOP_PROFILE_NAME_INVALID');
+        await this.validateDesktopContent(content, leaseToken);
+        const uid = this.newUid();
+        const profile: Profile = { uid: uid, type: ProfileType.Local, name: title, file: uid + '.yaml', updated: Date.now() };
+        await this.saveNewProfile(profile, content);
+        return profile;
+      });
+    });
+  }
+
+  /** 仅修改本地源文件。离线检查在共享变更租约内执行，禁止与连接、恢复或更新交错。
+   * expectedContent 是编辑开始时的正文；过期草稿不能覆盖外部修改。 */
+  async updateDesktopLocal(uid: string, name: string, content: string, expectedContent: string,
+    assertOffline: () => Promise<void>): Promise<Profile> {
+    return profileQueue.run(async (): Promise<Profile> => {
+      return this.withMutation(async (leaseToken: number): Promise<Profile> => {
+        if (isProfileRestoreInProgress()) throw new Error('backup_requires_offline');
+        await assertOffline();
+        await this.assertRescueOffline();
+        const store = await this.listInternal();
+        const profile = store.profiles.find((item: Profile): boolean => item.uid === uid);
+        if (!profile || profile.type !== ProfileType.Local) throw new Error('DESKTOP_LOCAL_PROFILE_REQUIRED');
+        const title = name.trim();
+        if (title.length === 0 || title.length > 80) throw new Error('DESKTOP_PROFILE_NAME_INVALID');
+        const path = this.profilePath(uid);
+        const lastGood = path + '.last-good';
+        if (await this.exists(lastGood)) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
+        const previous = await fileIo.readText(path);
+        if (previous !== expectedContent) throw new Error('DESKTOP_DRAFT_CONFLICT');
+        await this.validateConfigContent(content);
+        const parsed = await parseConfigContentAsync(content);
+        applyDesktopConfigOverride(parsed, profile.desktopConfigOverride);
+        applyDesktopRuleOverride(parsed, profile.desktopRuleOverride);
+        sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
+        await validateDesktopDraft(this.context as common.UIAbilityContext, JSON.stringify(parsed), leaseToken);
+        await assertOffline();
+        const original = JSON.parse(JSON.stringify(profile)) as Profile;
+        const transactionId = this.newUid();
+        let touched = false;
+        let reloadAttempted = false;
+        let committed = false;
+        try {
+          await this.writeText(lastGood + '.commit', transactionId, true);
+          await this.writeText(lastGood + '.applied', content, true);
+          await this.writeText(lastGood, previous, true);
+          if (await fileIo.readText(lastGood) !== previous ||
+            await fileIo.readText(lastGood + '.applied') !== content ||
+            await fileIo.readText(lastGood + '.commit') !== transactionId) throw new Error('DESKTOP_LOCAL_SNAPSHOT_FAILED');
+          touched = true;
+          await this.writeProfileContent(uid, content);
+          if (await fileIo.readText(path) !== content) throw new Error('DESKTOP_LOCAL_WRITE_FAILED');
+          if (store.current === uid) {
+            reloadAttempted = true;
+            await ensureCoreProfile(this.context as common.UIAbilityContext, uid, true, false, leaseToken);
+          }
+          profile.name = title;
+          profile.updated = Date.now();
+          profile.updateCommitId = transactionId;
+          await this.saveIndex(store);
+          committed = true;
+          resetWarmUp();
+          try { await this.clearCommittedSnapshot(profile); } catch (_) { /* visible cleanup protection */ }
+          return profile;
+        } catch (_) {
+          if (committed) throw new Error('DESKTOP_LOCAL_COMMITTED_CLEANUP_PENDING');
+          let restored = true;
+          if (touched) {
+            try { await this.writeProfileContent(uid, previous, true); } catch (_) { /* verify actual bytes below */ }
+            try { restored = await fileIo.readText(path) === previous; } catch (_) { restored = false; }
+            if (restored && reloadAttempted) {
+              try { await ensureCoreProfile(this.context as common.UIAbilityContext, uid, true, false, leaseToken); }
+              catch (_) { restored = false; }
+            }
+            store.profiles = store.profiles.map((item: Profile): Profile => item.uid === uid ? original : item);
+            try { await this.saveIndex(store); } catch (_) { restored = false; }
+          }
+          if (restored) {
+            await this.removeQuietly(lastGood);
+            if (!(await this.exists(lastGood))) {
+              await this.removeQuietly(lastGood + '.commit');
+              await this.removeQuietly(lastGood + '.applied');
+            }
+          }
+          throw new Error(restored ? 'DESKTOP_LOCAL_SAVE_FAILED_RESTORED' : 'DESKTOP_LOCAL_ROLLBACK_FAILED');
+        }
+      });
+    });
+  }
+
+  /** 桌面允许离线删除当前/最后配置；同一租约内再次确认实际内核与 VPN 均停止。 */
+  async deleteDesktop(profile: Profile, assertOffline: () => Promise<void>): Promise<void> {
+    return profileQueue.run(async (): Promise<void> => {
+      return this.withMutation(async (): Promise<void> => {
+        if (isProfileRestoreInProgress()) throw new Error('backup_requires_offline');
+        await assertOffline();
+        await this.assertRescueOffline();
+        if (await this.exists(this.profilePath(profile.uid) + '.last-good')) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
+        await this.deleteInternal(profile);
+        resetWarmUp();
+      });
+    });
+  }
+
+  /** 草稿校验只读：结构 + 内核配置解析；真正生效仍由用户显式应用。 */
+  async checkDesktopContent(content: string): Promise<void> {
+    return profileQueue.run(async (): Promise<void> => {
+      return this.withMutation(async (leaseToken: number): Promise<void> => {
+        await this.validateDesktopContent(content, leaseToken);
+      });
+    });
+  }
+
+  private async validateDesktopContent(content: string, leaseToken: number): Promise<void> {
+    await this.validateConfigContent(content);
+    const parsed = await parseConfigContentAsync(content);
+    sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
+    await validateDesktopDraft(this.context as common.UIAbilityContext, JSON.stringify(parsed), leaseToken);
+  }
+
+  /** 先结构/内核检查，再试应用当前配置，最后提交元数据；原始 YAML 始终不改。
+   * 不当前运行的配置只落独立规则元数据，不切换当前配置。 */
+  async applyDesktopRules(uid: string, rules: string[] | undefined): Promise<void> {
+    return profileQueue.run(async (): Promise<void> => {
+      return this.withMutation(async (leaseToken: number): Promise<void> => {
+        if (isProfileRestoreInProgress() || !validDesktopRuleOverride(rules)) throw new Error('DESKTOP_RULE_OVERRIDE_INVALID');
+        const store = await this.listInternal();
+        const profile = store.profiles.find((item: Profile): boolean => item.uid === uid);
+        if (!profile || await this.exists(this.profilePath(uid) + '.last-good')) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
+        const old = profile.desktopRuleOverride;
+        const raw = await fileIo.readText(this.profilePath(uid));
+        const parsed = await parseConfigContentAsync(raw);
+        applyDesktopConfigOverride(parsed, profile.desktopConfigOverride);
+        applyDesktopRuleOverride(parsed, rules);
+        sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
+        await validateDesktopDraft(this.context as common.UIAbilityContext, JSON.stringify(parsed), leaseToken);
+        let attempted = false;
+        let saveAttempted = false;
+        try {
+          if (store.current === uid) {
+            attempted = true;
+            await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
+              JSON.stringify({ uid: uid, desktopRuleOverride: rules, desktopConfigOverride: profile.desktopConfigOverride }), leaseToken);
+          }
+          profile.desktopRuleOverride = rules === undefined ? undefined : rules.slice();
+          saveAttempted = true;
+          await this.saveIndex(store);
+        } catch (error) {
+          profile.desktopRuleOverride = old;
+          let restored = true;
+          if (saveAttempted) {
+            try { await this.saveIndex(store); } catch (_) { restored = false; }
+          }
+          if (attempted) {
+            try { await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
+              JSON.stringify({ uid: uid, desktopRuleOverride: old, desktopConfigOverride: profile.desktopConfigOverride }), leaseToken); } catch (_) { restored = false; }
+          }
+          throw new Error(restored ? 'DESKTOP_RULE_APPLY_FAILED_RESTORED' : 'DESKTOP_RULE_ROLLBACK_FAILED');
+        }
+      });
+    });
+  }
+
+  /** Safe independent per-profile override; subscription body remains untouched. */
+  async applyDesktopConfigOverrides(uid: string, override: Record<string, Object | undefined> | undefined): Promise<Profile> {
+    return profileQueue.run(async (): Promise<Profile> => {
+      return this.withMutation(async (leaseToken: number): Promise<Profile> => {
+        if (isProfileRestoreInProgress() || !validDesktopConfigOverride(override)) throw new Error('DESKTOP_CONFIG_OVERRIDE_INVALID');
+        const store = await this.listInternal();
+        const profile = store.profiles.find((item: Profile): boolean => item.uid === uid);
+        if (!profile || await this.exists(this.profilePath(uid) + '.last-good')) throw new Error('DESKTOP_RULE_PROFILE_UNAVAILABLE');
+        const old = profile.desktopConfigOverride;
+        const parsed = await parseConfigContentAsync(await fileIo.readText(this.profilePath(uid)));
+        applyDesktopConfigOverride(parsed, override);
+        applyDesktopRuleOverride(parsed, profile.desktopRuleOverride);
+        sanitizeSubscriptionConfig(parsed, await loadDesktopDraftMixedPort(this.context));
+        await validateDesktopDraft(this.context as common.UIAbilityContext, JSON.stringify(parsed), leaseToken);
+        let attempted = false;
+        let saveAttempted = false;
+        try {
+          if (store.current === uid) {
+            attempted = true;
+            await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
+              JSON.stringify({ uid: uid, desktopRuleOverride: profile.desktopRuleOverride, desktopConfigOverride: override }), leaseToken);
+          }
+          const next = JSON.parse(JSON.stringify(profile)) as Profile;
+          next.desktopConfigOverride = override === undefined ? undefined : JSON.parse(JSON.stringify(override)) as Record<string, Object | undefined>;
+          store.profiles = store.profiles.map((item: Profile): Profile => item.uid === uid ? next : item);
+          saveAttempted = true;
+          await this.saveIndex(store);
+          // Verify the primary index itself, not cached presentation data or a fallback backup.
+          return await this.confirmDesktopOverrideSaved(uid, override);
+        } catch (_) {
+          store.profiles = store.profiles.map((item: Profile): Profile => item.uid === uid ? profile : item);
+          let restored = true;
+          if (saveAttempted) try {
+            await this.saveIndex(store);
+            await this.confirmDesktopOverrideSaved(uid, old);
+          } catch (_) { restored = false; }
+          if (attempted) try {
+            await loadDesktopDraftRules(this.context as common.UIAbilityContext, uid,
+              JSON.stringify({ uid: uid, desktopRuleOverride: profile.desktopRuleOverride, desktopConfigOverride: old }), leaseToken);
+          } catch (_) { restored = false; }
+          throw new Error(restored ? 'DESKTOP_CONFIG_APPLY_FAILED_RESTORED' : 'DESKTOP_CONFIG_ROLLBACK_FAILED');
+        }
+      });
+    });
+  }
+
+  private async confirmDesktopOverrideSaved(uid: string, expected: Record<string, Object | undefined> | undefined): Promise<Profile> {
+    const raw = await this.readTextIfExists(this.indexPath, MAX_INDEX_FILE_SIZE);
+    if (raw === undefined || !inspectIndexContent(raw).valid) throw new Error('DESKTOP_CONFIG_READBACK_FAILED');
+    const store = JSON.parse(raw) as ProfileStoreData;
+    const persisted = store.profiles.find((item: Profile): boolean => item.uid === uid);
+    if (persisted === undefined || !validDesktopConfigOverride(persisted.desktopConfigOverride)) throw new Error('DESKTOP_CONFIG_READBACK_FAILED');
+    const actual = persisted.desktopConfigOverride;
+    if (actual?.['log-level'] !== expected?.['log-level'] || actual?.['unified-delay'] !== expected?.['unified-delay']) {
+      throw new Error('DESKTOP_CONFIG_READBACK_FAILED');
+    }
+    return persisted;
   }
 
   async importFromUrl(url: string, allowInsecureHttp: boolean = false): Promise<Profile> {
@@ -690,7 +921,7 @@ export class ProfileRepository {
           const uid = this.newUid();
           const imported: Profile = { uid, name: p.name, type: p.type, file: uid + '.yaml',
             url: p.type === ProfileType.Remote ? p.url : undefined, desc: p.desc,
-            updated: p.updated, pinnedAt: p.pinnedAt, proxySelected: p.proxySelected, extra: p.extra, autoUpdate: false };
+            updated: p.updated, pinnedAt: p.pinnedAt, proxySelected: p.proxySelected, desktopRuleOverride: p.desktopRuleOverride, desktopConfigOverride: p.desktopConfigOverride, extra: p.extra, autoUpdate: false };
           if (imported.type === ProfileType.Remote) this.ensureSubscriptionUrl(imported.url ?? '', true);
           staged.push(uid);
           await this.writeText(this.profilesDir + '/restore.pending', JSON.stringify(staged), true);
@@ -769,6 +1000,8 @@ export class ProfileRepository {
       updated: profile.updated,
       extra: normalizedUrl === profile.url ? profile.extra : undefined,
       proxySelected: profile.proxySelected,
+      desktopRuleOverride: profile.desktopRuleOverride,
+      desktopConfigOverride: profile.desktopConfigOverride,
       updateCommitId: profile.updateCommitId
     };
     store.profiles = store.profiles.map((item: Profile) => item.uid === uid ? updated : item);

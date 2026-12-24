@@ -50,6 +50,8 @@ export interface BackupSettings {
   mixedPort: number;
   mode: string;
   domesticDirect: boolean;
+  /** 可选 PC 专属字段，旧版 v1 忽略；不改变手机参数。 */
+  desktopMtu?: number;
 }
 
 export function validBackupSettings(settings: BackupSettings | null | undefined): boolean {
@@ -60,7 +62,8 @@ export function validBackupSettings(settings: BackupSettings | null | undefined)
     typeof settings.dns === 'string' && settings.dns.length <= 1024 &&
     Number.isInteger(port) && port >= 1024 && port <= 65535 &&
     ['', 'rule', 'global', 'direct'].includes(settings.mode) &&
-    typeof settings.domesticDirect === 'boolean';
+    typeof settings.domesticDirect === 'boolean' &&
+    (settings.desktopMtu === undefined || (Number.isInteger(settings.desktopMtu) && settings.desktopMtu >= 1280 && settings.desktopMtu <= 1500));
 }
 
 export function validBackupUid(uid: string): boolean {
@@ -106,6 +109,21 @@ export function validBackupProfile(profile: Object | undefined): boolean {
   if (url !== undefined && (typeof url !== 'string' || (url as string).length > 8192 ||
     /[\x00-\x20\x7f]/.test(url as string))) return false;
   if (p['type'] === 'remote' && (typeof url !== 'string' || !/^https?:\/\//i.test(url))) return false;
+  const desktopRules = p['desktopRuleOverride'];
+  if (desktopRules !== undefined && (!Array.isArray(desktopRules) || desktopRules.length > 2000 ||
+    desktopRules.some((rule: Object): boolean => typeof rule !== 'string' || rule.trim().length === 0 || rule.length > 1024 || /[\r\n\x00]/.test(rule)))) return false;
+  const desktopConfig = p['desktopConfigOverride'];
+  if (desktopConfig !== undefined) {
+    if (!safeBackupObject(desktopConfig)) return false;
+    const fields = desktopConfig as Record<string, Object | undefined>;
+    for (const key of Object.keys(fields)) {
+      if (key === 'log-level') {
+        if (typeof fields[key] !== 'string' || !['silent', 'error', 'warning', 'info', 'debug'].includes(fields[key] as string)) return false;
+      } else if (key === 'unified-delay') {
+        if (typeof fields[key] !== 'boolean') return false;
+      } else return false;
+    }
+  }
   const selected = p['proxySelected'];
   if (selected !== undefined) {
     if (!safeBackupObject(selected)) return false;

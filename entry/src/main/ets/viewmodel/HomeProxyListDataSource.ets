@@ -53,9 +53,15 @@ function sameRow(a: HomeProxyListRow, b: HomeProxyListRow): boolean {
 export class HomeProxyListDataSource implements IDataSource {
   private rows: HomeProxyListRow[] = [row('overview'), row('mode'), row('intro')];
   private listeners: DataChangeListener[] = [];
+  private separateOverview: boolean = false;
 
-  totalCount(): number { return this.rows.length; }
-  getData(index: number): HomeProxyListRow { return this.rows[index]; }
+  totalCount(): number { return this.rows.length - (this.separateOverview ? 1 : 0); }
+  getData(index: number): HomeProxyListRow { return this.rows[index + (this.separateOverview ? 1 : 0)]; }
+  setSeparateOverview(separate: boolean): void {
+    if (this.separateOverview === separate) return;
+    this.separateOverview = separate;
+    for (const listener of this.listeners) listener.onDataReloaded();
+  }
   registerDataChangeListener(listener: DataChangeListener): void {
     if (!this.listeners.includes(listener)) this.listeners.push(listener);
   }
@@ -149,7 +155,10 @@ export class HomeProxyListDataSource implements IDataSource {
     this.rows = next;
     for (const listener of this.listeners) {
       if (structureChanged) listener.onDataReloaded();
-      else for (const index of changed) listener.onDataChange(index);
+      else for (const index of changed) {
+        const visibleIndex = index - (this.separateOverview ? 1 : 0);
+        if (visibleIndex >= 0) listener.onDataChange(visibleIndex);
+      }
     }
   }
 }

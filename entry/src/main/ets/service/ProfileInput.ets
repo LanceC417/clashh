@@ -206,7 +206,11 @@ export function parseConfigContent(content: string): Record<string, Object | und
 }
 
 export async function parseConfigContentAsync(content: string): Promise<Record<string, Object | undefined>> {
-  return await taskpool.execute(parseConfigContent, content) as Record<string, Object | undefined>;
+  try {
+    return await taskpool.execute(parseConfigContent, content) as Record<string, Object | undefined>;
+  } catch (error) {
+    throw error as Error;
+  }
 }
 
 @Concurrent
@@ -249,7 +253,11 @@ export function inspectConfigContent(content: string): ConfigContentCheck {
 
 /** 大型订阅的完整 YAML 解析放到后台线程，避免 UI 主线程触发 THREAD_BLOCK_6S。 */
 export async function inspectConfigContentAsync(content: string): Promise<ConfigContentCheck> {
-  return await taskpool.execute(inspectConfigContent, content) as ConfigContentCheck;
+  try {
+    return await taskpool.execute(inspectConfigContent, content) as ConfigContentCheck;
+  } catch (error) {
+    throw error as Error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +305,24 @@ export function inspectIndexContent(content: string | undefined): IndexInspectio
     const entry = item as Record<string, Object | undefined>;
     const uid = entry['uid'];
     const name = entry['name'];
+    const desktopRules = entry['desktopRuleOverride'];
+    if (desktopRules !== undefined && (!Array.isArray(desktopRules) || desktopRules.length > 2000 ||
+      desktopRules.some((rule: Object): boolean => typeof rule !== 'string' || rule.trim().length === 0 || rule.length > 1024 || /[\r\n\x00]/.test(rule)))) {
+      return invalidIndex(I18n.t('profile_index_item_invalid', i + 1));
+    }
+    const desktopConfig = entry['desktopConfigOverride'];
+    if (desktopConfig !== undefined) {
+      if (desktopConfig === null || typeof desktopConfig !== 'object' || Array.isArray(desktopConfig)) {
+        return invalidIndex(I18n.t('profile_index_item_invalid', i + 1));
+      }
+      const fields = desktopConfig as Record<string, Object | undefined>;
+      for (const key of Object.keys(fields)) {
+        const valid = key === 'log-level'
+          ? typeof fields[key] === 'string' && ['silent', 'error', 'warning', 'info', 'debug'].indexOf(fields[key] as string) >= 0
+          : key === 'unified-delay' && typeof fields[key] === 'boolean';
+        if (!valid) return invalidIndex(I18n.t('profile_index_item_invalid', i + 1));
+      }
+    }
     const pinnedAt = entry['pinnedAt'];
     if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isSafeInteger(pinnedAt) ||
       pinnedAt < 0 || pinnedAt > 8640000000000000)) {
