@@ -8,7 +8,7 @@ import { isOwnVpnActive } from '../service/VpnNetworkStatus';
 import { ProfileRepository } from '../service/ProfileRepository';
 import { RuntimeCoreSettings, loadRuntimeSettings } from '../service/RuntimeSettings';
 import { errorText } from './DesktopKit';
-import { detachDesktopLocalCoreClient, isDesktopLocalHostSuspended, releaseDesktopLocalHostForTun, resumeDesktopLocalHostAfterTun } from './DesktopLocalHost';
+import { detachDesktopLocalCoreClient, isDesktopLocalHostSuspended, reattachRunningTun, releaseDesktopLocalHostForTun, resumeDesktopLocalHostAfterTun } from './DesktopLocalHost';
 
 export type DesktopPhase = 'unconfigured' | 'disconnected' | 'checking' | 'connecting' | 'connected' | 'disconnecting' | 'error';
 export type DesktopAccessKind = 'tun' | 'local';
@@ -647,8 +647,12 @@ export class DesktopCoreService {
           this.patch({ phase: 'error', error: 'DESKTOP_CORE_CHANNEL_LOST', up: 0, down: 0, connections: 0,
             activeConnections: [], currentNode: '', selectedRoute: '', rateUpHistory: [], rateDownHistory: [] });
         }
-        // 空闲时保持真实断开态，不自动拉起内核或系统 VPN；仅同步当前仓库选中的配置名称。
-        if (this.ticks % 5 === 0 && this.snapshot.phase !== 'connected') {
+        // 空闲时保持真实断开态，不自动拉起内核或系统 VPN；仅接回已在运行的 VPN，并同步当前仓库选中的配置名称。
+        if (this.ticks % 5 === 0) {
+          if (await this.reattachTun()) {
+            await this.refreshOnce();
+            return;
+          }
           await this.refreshIdleProfile();
         }
         this.ticks++;
@@ -658,6 +662,15 @@ export class DesktopCoreService {
     } finally {
       this.polling = false;
     }
+  }
+
+  private async reattachTun(): Promise<boolean> {
+    const context = this.context;
+    if (context === null) return false;
+    const epoch = this.stateEpoch;
+    const stillWanted = (): boolean => !this.disposed && epoch === this.stateEpoch && !VpnControlService.isConnecting();
+    if (!stillWanted()) return false;
+    return await reattachRunningTun(this.client, context, stillWanted);
   }
 
   async refreshOnce(): Promise<void> {

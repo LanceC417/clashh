@@ -6,7 +6,7 @@ const root = new URL('../entry/src/main/ets/', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8');
 const plain = source => stripTypeScriptTypes(source.replace(/^import[\s\S]*?;\n/gm, '').replace(/\bexport /g, ''));
 const RPC = {QueryTunnelState:1,QueryTrafficNow:0,QueryConnections:9,QueryProxyGroup:3,GetVersion:33,GetMemory:34,StopLocalProxy:36};
-function coreHarness(overrides={}) {
+function coreHarness(overrides={}, extraSymbols={}) {
   let detached=0;
   const base = {
     [RPC.QueryTunnelState]: JSON.stringify({running:false,localRunning:true,profileId:'a',localStartedAt:123,localMixedPort:7890,configRevision:1}),
@@ -24,7 +24,8 @@ function coreHarness(overrides={}) {
   }};
   const symbols={ClashClient:{getInstance:()=>client},ClashClientState:{Connected:'connected'},RpcMethod:RPC,
     preferences:{}, errorText:e=>e.message, detachDesktopLocalCoreClient:()=>{detached++},
-    isDesktopLocalHostSuspended:()=>false, resetWarmUp:()=>{}};
+    isDesktopLocalHostSuspended:()=>false, resetWarmUp:()=>{},
+    reattachRunningTun:async()=>false, VpnControlService:{isConnecting:()=>false}, ...extraSymbols};
   const api = new Function(...Object.keys(symbols), plain(read('desktop/DesktopCoreService.ets'))+
     ';return {DesktopCoreService,activeEgressSummary,selectedRouteOf,proxySelectionSignature,MULTIPLE_ACTIVE_EGRESSES};')(...Object.values(symbols));
   const c=new api.DesktopCoreService();
@@ -102,6 +103,27 @@ test('RPC channel loss invalidates live numbers rather than leaving connected st
   await c.tick();
   assert.equal(c.state().phase,'error'); assert.equal(c.state().up,0); assert.equal(c.state().currentNode,'');
 });
+const TUN_RUNNING='{"running":true,"localRunning":false,"profileId":"a"}';
+test('first tick after a UI restart reattaches a TUN that is still running',async()=>{
+  let connected=false;
+  const {c,client}=coreHarness({[RPC.QueryTunnelState]:TUN_RUNNING},{reattachRunningTun:async()=>{connected=true;return true;}});
+  client.getState=()=>connected?'connected':'disconnected';
+  c.snapshot.phase='disconnected'; c.snapshot.kind='';
+  await c.tick();
+  assert.equal(c.state().phase,'connected'); assert.equal(c.state().kind,'tun'); assert.equal(c.tunHandoffPending,true);
+});
+test('reattach is withdrawn once the user starts another connection and never runs during a VPN start',async()=>{
+  let wanted=null; let calls=0;
+  const {c,client}=coreHarness({},{reattachRunningTun:async(_client,_ctx,stillWanted)=>{calls++;assert.equal(stillWanted(),true);wanted=stillWanted;return false;}});
+  client.getState=()=>'disconnected'; c.snapshot.phase='disconnected';
+  await c.tick();
+  assert.equal(calls,1);
+  c.patch({phase:'connecting'});
+  assert.equal(wanted(),false);
+  const busy=coreHarness({},{VpnControlService:{isConnecting:()=>true},reattachRunningTun:async()=>{throw Error('must not run');}});
+  busy.client.getState=()=>'disconnected'; busy.c.snapshot.phase='disconnected';
+  await busy.c.tick();
+});
 test('malformed active list and rejected sample RPCs do not fabricate live values or reject unhandled',async()=>{
   const {c}=coreHarness({[RPC.QueryTrafficNow]:new Error('rate failed'),[RPC.QueryConnections]:'{"connections":{"bad":true}}',[RPC.QueryProxyGroup]:new Error('proxy failed')});
   await c.refreshOnce();
@@ -145,15 +167,15 @@ test('reattaching an active TUN takes stop responsibility before any disconnect 
   assert.equal(c.tunStopConfirmed,false);
 });
 
-function hostHarness(ownVpn, {connectFails=false}={}) {
+function hostHarness(ownVpn, options={}) {
   const state={hosts:0,starts:0,connects:0,disconnects:0};
   let connected=false;
-  const client={getState:()=>connected?'connected':'disconnected',async connect(){state.connects++;if(connectFails)throw Error('connect failed');connected=true},async disconnect(){state.disconnects++;connected=false}};
+  const client={getState:()=>connected?'connected':'disconnected',async connect(){state.connects++;if(options.connectFails)throw Error('connect failed');connected=true},async disconnect(){state.disconnects++;connected=false}};
   class Host {constructor(){state.hosts++} async startService(){state.starts++} async destroy(){}}
   const symbols={ClashClient:{getInstance:()=>client},ClashClientState:{Connected:'connected'},SocketProxyService:Host,
     ClashVpnServiceImpl:class{},isOwnVpnActive:async()=>ownVpn};
   const api=new Function(...Object.keys(symbols),plain(read('desktop/DesktopLocalHost.ets'))+
-    ';return {connectDesktopLocalCore,isDesktopLocalHostSuspended};')(...Object.values(symbols));
+    ';return {connectDesktopLocalCore,isDesktopLocalHostSuspended,reattachRunningTun};')(...Object.values(symbols));
   return {api,state,client};
 }
 test('desktop connector reattaches existing own VPN without binding a competing UI host',async()=>{
@@ -169,6 +191,21 @@ test('unknown VPN ownership or failed extension attachment never falls back to s
   const failed=hostHarness(true,{connectFails:true});
   await assert.rejects(failed.api.connectDesktopLocalCore(failed.client,{}),/DESKTOP_TUN_REATTACH_FAILED/);
   assert.equal(failed.state.hosts,0);assert.equal(failed.api.isDesktopLocalHostSuspended(),true);
+});
+test('automatic reattach only joins a confirmed running VPN, can retry, and never starts a host',async()=>{
+  for(const own of [false,null]){
+    const h=hostHarness(own);
+    assert.equal(await h.api.reattachRunningTun(h.client,{},()=>true),false);
+    assert.equal(h.state.hosts,0);assert.equal(h.state.connects,0);assert.equal(h.api.isDesktopLocalHostSuspended(),false);
+  }
+  const options={connectFails:true}; const h=hostHarness(true,options);
+  assert.equal(await h.api.reattachRunningTun(h.client,{},()=>true),false);
+  options.connectFails=false;
+  assert.equal(await h.api.reattachRunningTun(h.client,{},()=>true),true);
+  assert.equal(h.state.hosts,0);assert.equal(h.api.isDesktopLocalHostSuspended(),true);
+  const stale=hostHarness(true);
+  assert.equal(await stale.api.reattachRunningTun(stale.client,{},()=>false),false);
+  assert.equal(stale.state.connects,0);
 });
 test('confirmed no own VPN permits the existing local host workflow',async()=>{
   const h=hostHarness(false);

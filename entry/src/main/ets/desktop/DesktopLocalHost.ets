@@ -116,6 +116,28 @@ export function connectDesktopLocalCore(client: ClashClient, context: common.UIA
   return task;
 }
 
+/**
+ * UI 进程重启后接回仍在运行的 VPN 扩展。仅在系统确认本应用 VPN 在运行时连接已有扩展，绝不启动 UI 宿主；
+ * 未接上时不改变封闭状态，调用方可稍后重试。stillWanted 在排队与查询之后复核，避免与用户新发起的连接交叉。
+ */
+export async function reattachRunningTun(client: ClashClient, context: common.UIAbilityContext,
+  stillWanted: () => boolean): Promise<boolean> {
+  let attached: boolean = false;
+  await enqueueHostOperation(async (): Promise<void> => {
+    if (localRpcHost !== null || !stillWanted()) return;
+    if (await readOwnVpnState() !== true || !stillWanted()) return;
+    try {
+      await client.connect(context);
+    } catch (error) {
+      console.warn('[DesktopLocalHost] 接回运行中的 VPN 失败，稍后重试: ' + localHostErrorMessage(error, 'unknown'));
+      return;
+    }
+    localHostSuspended = true;
+    attached = true;
+  });
+  return attached;
+}
+
 /** 释放 UI 侧 RPC 连接。宿主保留，后续预览、校验和再次连接可复用同一个真实内核。 */
 export function detachDesktopLocalCoreClient(): void {
   void ClashClient.getInstance().disconnect();
