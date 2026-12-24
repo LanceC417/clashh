@@ -124,6 +124,18 @@ test('reattach is withdrawn once the user starts another connection and never ru
   busy.client.getState=()=>'disconnected'; busy.c.snapshot.phase='disconnected';
   await busy.c.tick();
 });
+test('transient state-query timeouts keep the confirmed session; repeated ones report an error',async()=>{
+  let fail=true;
+  const good=JSON.stringify({running:false,localRunning:true,profileId:'a',localStartedAt:123,localMixedPort:7890});
+  const {c}=coreHarness({[RPC.QueryTunnelState]:()=>{if(fail)throw Error('timeout');return good;}});
+  await c.refreshOnce(); await c.refreshOnce();
+  assert.equal(c.state().phase,'connected');
+  fail=false; await c.refreshOnce(); fail=true;
+  await c.refreshOnce(); await c.refreshOnce();
+  assert.equal(c.state().phase,'connected','a success restarts the count');
+  await c.refreshOnce();
+  assert.equal(c.state().phase,'error'); assert.equal(c.state().error,'timeout');
+});
 test('malformed active list and rejected sample RPCs do not fabricate live values or reject unhandled',async()=>{
   const {c}=coreHarness({[RPC.QueryTrafficNow]:new Error('rate failed'),[RPC.QueryConnections]:'{"connections":{"bad":true}}',[RPC.QueryProxyGroup]:new Error('proxy failed')});
   await c.refreshOnce();

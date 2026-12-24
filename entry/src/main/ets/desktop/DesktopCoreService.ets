@@ -157,6 +157,9 @@ export async function saveDesktopNetworkSettings(context: common.Context, data: 
   }
 }
 
+/** 连续这么多次状态查询失败才判定连接异常；偶发超时不丢弃已确认的会话与流量基线。 */
+const STATE_FAILURE_LIMIT: number = 3;
+
 export class DesktopCoreService {
   private static shared: DesktopCoreService | null = null;
   private snapshot: DesktopCoreSnapshot = initialSnapshot();
@@ -180,6 +183,7 @@ export class DesktopCoreService {
   private rateSamplesUp: number[] = [];
   private rateSamplesDown: number[] = [];
   private refreshSequence: number = 0;
+  private stateFailures: number = 0;
   private stateEpoch: number = 0;
   /** 会话代际：每次 init 递增。延迟清理（onDestroy）必须只在代际未变时生效。 */
   private sessionGeneration: number = 0;
@@ -335,6 +339,7 @@ export class DesktopCoreService {
   }
 
   private resetSessionCounters(): void {
+    this.stateFailures = 0;
     this.sawTotals = false;
     this.prevRawUp = 0;
     this.prevRawDown = 0;
@@ -682,6 +687,7 @@ export class DesktopCoreService {
       if (this.disposed || epoch !== this.stateEpoch || sequence !== this.refreshSequence) return;
       const tunnel = JSON.parse(tunnelRaw) as TunnelStatePayload;
       if (tunnel === null || typeof tunnel !== 'object' || typeof tunnel.running !== 'boolean' || typeof tunnel.localRunning !== 'boolean') throw new Error('DESKTOP_TUNNEL_STATE_INVALID');
+      this.stateFailures = 0;
       const localActive = tunnel.localRunning === true;
       const tunActive = tunnel.running === true;
       if (!localActive && !tunActive) {
@@ -780,7 +786,8 @@ export class DesktopCoreService {
         rateUpHistory: this.rateSamplesUp.slice(), rateDownHistory: this.rateSamplesDown.slice(), lastSampleAt: Date.now() });
     } catch (e) {
       if (this.disposed || epoch !== this.stateEpoch || sequence !== this.refreshSequence) return;
-      if (this.snapshot.phase === 'connected') {
+      this.stateFailures++;
+      if (this.snapshot.phase === 'connected' && this.stateFailures >= STATE_FAILURE_LIMIT) {
         this.patch({ phase: 'error', error: errorText(e), up: 0, down: 0, connections: 0, activeConnections: [], currentNode: '', selectedRoute: '' });
       }
     }
