@@ -642,6 +642,35 @@ test('callbacks reveal the existing window or advance the tab epoch, and a throw
   assert.deepEqual(reveals, ['show', 'recovered'], 'the subscription stays alive after one handler throws');
 });
 
+test('rechecking hotkeys keeps every already active shortcut responsive', async () => {
+  const h = createPlatformHarness();
+  await h.service.enableHotkeys();
+  const reveals = [];
+  h.service.setWindowRevealHandler(() => reveals.push('show'));
+  await h.service.enableHotkeys();
+  h.fireHotkey(KeyCode.KEYCODE_H);
+  h.fireHotkey(KeyCode.KEYCODE_4);
+  assert.deepEqual(reveals, ['show']);
+  assert.equal(h.storage.get('ClashH.desktop.hotkeyTab'), 'monitor');
+});
+
+test('retrying the missing shortcuts keeps the ones enabled earlier responsive', async () => {
+  let rejectDigit = true;
+  const h = createPlatformHarness({ behavior: { hotkeyOn: (...args) => {
+    if (rejectDigit && JSON.stringify(args).includes(String(KeyCode.KEYCODE_4))) throw sdkError(4200003);
+  } } });
+  await h.service.enableHotkeys();
+  assert.match(h.service.state().hotkeyMessage, /6\/7/);
+  rejectDigit = false;
+  await h.service.enableHotkeys();
+  const reveals = [];
+  h.service.setWindowRevealHandler(() => reveals.push('show'));
+  h.fireHotkey(KeyCode.KEYCODE_H);
+  h.fireHotkey(KeyCode.KEYCODE_4);
+  assert.deepEqual(reveals, ['show']);
+  assert.equal(h.storage.get('ClashH.desktop.hotkeyTab'), 'monitor');
+});
+
 test('disabling releases every active subscription, stale callbacks are ignored, and enabling again restores all seven', async () => {
   const h = createPlatformHarness();
   await h.service.init(h.context);

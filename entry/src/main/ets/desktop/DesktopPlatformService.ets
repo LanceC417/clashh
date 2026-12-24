@@ -610,7 +610,7 @@ class DesktopPlatformServiceImpl {
         let systemReserved = false;
         for (const systemHotkey of reserved) { if (this.sameCombination(binding.options, systemHotkey)) { systemReserved = true; break; } }
         if (systemReserved) { failures.push(this.shortcutText(binding) + ' 已被系统占用'); continue; }
-        const callback = (_event: inputConsumer.HotkeyOptions): void => { this.handleHotkey(binding, epoch); };
+        const callback = (_event: inputConsumer.HotkeyOptions): void => { if (binding.callback === callback) this.handleHotkey(binding); };
         try {
           inputConsumer.on('hotkeyChange', binding.options, callback);
           binding.callback = callback;
@@ -661,8 +661,9 @@ class DesktopPlatformServiceImpl {
     return true;
   }
 
-  private handleHotkey(binding: DesktopHotkeyBinding, epoch: number): void {
-    if (!this.sessionValid(this.sessionId) || epoch !== this.hotkeyEpoch || !this.hotkeyRequested) return;
+  private handleHotkey(binding: DesktopHotkeyBinding): void {
+    // 有效性由订阅自身决定（注销后 callback 置空），不绑定某次启用操作的代次；复查会跳过已生效项，不能让它们失效。
+    if (!this.sessionValid(this.sessionId) || this.suspended || !this.hotkeyRequested) return;
     this.lastHotkeyAction = binding.id;
     this.lastHotkeyAt = Date.now();
     if (binding.tab.length > 0) {
