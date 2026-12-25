@@ -2,7 +2,6 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { desktopCore, DesktopCoreSnapshot } from '../desktop/DesktopCoreService';
 import { DesktopPrefsData, DEFAULT_DESKTOP_PREFS, loadDesktopPrefs, saveDesktopPrefs, resetDesktopPrefs, palette, DesktopPalette, L } from '../desktop/DesktopKit';
-import { DesktopCatPet } from '../desktop/DesktopCatPet';
 import { OverviewPage } from '../desktop/OverviewPage';
 import { ProxyPage } from '../desktop/ProxyPage';
 import { ConfigPage } from '../desktop/ConfigPage';
@@ -123,14 +122,13 @@ struct DesktopShell {
     return {
       theme: theme, language: language, fontSize: fontSize, density: this.prefs.density,
       logAuto: this.prefs.logAuto, logInterval: this.prefs.logInterval, logLevel: this.prefs.logLevel,
-      logMask: this.prefs.logMask, petEnabled: this.prefs.petEnabled
+      logMask: this.prefs.logMask
     };
   }
 
   private snapshotPrefs(data: DesktopPrefsData): DesktopPrefsData {
     return { theme: data.theme, language: data.language, fontSize: data.fontSize, density: data.density,
-      logAuto: data.logAuto, logInterval: data.logInterval, logLevel: data.logLevel, logMask: data.logMask,
-      petEnabled: data.petEnabled };
+      logAuto: data.logAuto, logInterval: data.logInterval, logLevel: data.logLevel, logMask: data.logMask };
   }
 
   private persist(next: DesktopPrefsData): void {
@@ -163,12 +161,6 @@ struct DesktopShell {
     this.persist(next);
   }
 
-  private setPetEnabled(value: boolean): void {
-    const next = this.snapshotPrefs(this.prefs);
-    next.petEnabled = value;
-    this.persist(next);
-  }
-
   private navIcon(key: string): Resource {
     if (key === "overview") return $r("sys.symbol.house_fill");
     if (key === "proxy") return $r("sys.symbol.connection");
@@ -196,6 +188,7 @@ struct DesktopShell {
   private statusText(): string {
     if (this.snap.phase === 'unconfigured') return L(this.lang(), '未配置', 'No profile');
     if (this.snap.phase === 'connected') return this.snap.kind === 'tun' ? L(this.lang(), '已连接 · TUN', 'Connected · TUN') : L(this.lang(), '已连接 · 本地代理', 'Connected · Local');
+    if (this.snap.phase === 'checking') return L(this.lang(), '正在检查…', 'Checking…');
     if (this.snap.phase === 'connecting') return L(this.lang(), '正在连接…', 'Connecting…');
     if (this.snap.phase === 'disconnecting') return L(this.lang(), '正在断开…', 'Disconnecting…');
     if (this.snap.phase === 'error') return L(this.lang(), '连接异常', 'Connection issue');
@@ -204,9 +197,8 @@ struct DesktopShell {
 
   private statusColor(): string {
     if (this.snap.phase === 'connected') return this.p().success;
-    if (this.snap.phase === 'error') return this.p().danger;
-    if (this.snap.phase === 'connecting' || this.snap.phase === 'disconnecting') return this.p().warning;
-    return this.p().muted;
+    if (this.snap.phase === 'checking' || this.snap.phase === 'connecting' || this.snap.phase === 'disconnecting') return this.p().warning;
+    return this.p().danger;
   }
 
   private go(tab: string): void {
@@ -279,10 +271,15 @@ struct DesktopShell {
         ForEach(NAV_ITEMS, (item: NavItem) => { this.navButton(item); }, (item: NavItem) => item.key)
       }.width('100%').padding({ left: this.narrowNav() ? 7 : 12, right: this.narrowNav() ? 7 : 12 })
       Blank()
-      if (this.prefs.petEnabled && this.winHeight >= 540) {
-        DesktopCatPet({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize,
-          connected: this.snap.phase === 'connected', narrow: this.narrowNav() })
-      }
+      // 常驻连接状态，由核心快照驱动；不启用预览桌宠或交互。
+      Row({ space: 7 }) {
+        Row().width(10).height(10).borderRadius(5).backgroundColor(this.statusColor())
+        if (!this.narrowNav()) {
+          Text(this.statusText()).fontSize(this.fs(12)).fontWeight(FontWeight.Medium)
+            .fontColor(this.p().secondary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.width('100%').height(48).justifyContent(FlexAlign.Center)
+        .accessibilityText(this.statusText()).accessibilityGroup(true)
     }.width(this.sidebarWidth()).height('100%').backgroundColor(this.p().sidebar)
       .border({ width: { right: 1 }, color: this.p().border }).clip(true)
   }
@@ -310,7 +307,7 @@ struct DesktopShell {
         } else if (this.activeTab === 'traffic' && this.abilityContext !== null) {
           TrafficPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.compact(), active: true })
         } else if (this.activeTab === 'settings' && this.abilityContext !== null) {
-          SettingsPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 900, active: true, theme: this.prefs.theme, language: this.prefs.language, petEnabled: this.prefs.petEnabled, onPetChange: (v: boolean): void => { this.setPetEnabled(v); }, onThemeChange: (v: string): void => { this.setTheme(v); }, onLanguageChange: (v: string): void => { this.setLanguage(v); }, onFontChange: (v: number): void => { this.setFont(v); }, onResetPrefs: (): Promise<void> => this.resetAllPrefs() })
+          SettingsPage({ lang: this.lang(), dark: this.darkMode(), fontScale: this.prefs.fontSize, compact: this.winWidth < 900, active: true, theme: this.prefs.theme, language: this.prefs.language, onThemeChange: (v: string): void => { this.setTheme(v); }, onLanguageChange: (v: string): void => { this.setLanguage(v); }, onFontChange: (v: number): void => { this.setFont(v); }, onResetPrefs: (): Promise<void> => this.resetAllPrefs() })
         }
       }.width('100%').constraintSize({ maxWidth: 1240 }).height('100%').backgroundColor(this.p().bg)
       }.layoutWeight(1).height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.p().bg)

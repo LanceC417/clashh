@@ -36,13 +36,13 @@ test('desktop palettes keep primary and secondary copy legible in light and dark
 test('desktop preferences are separate, validated and default safely without changing mobile appearance', () => {
   const d = kit.DEFAULT_DESKTOP_PREFS;
   assert.equal(kit.DESKTOP_PREFS_NAME, 'clashh_desktop');
-  assert.deepEqual({ ...d }, { theme: 'auto', language: 'auto', fontSize: 1, density: 'comfortable', logAuto: true, logInterval: 2, logLevel: 'all', logMask: true, petEnabled: true });
+  assert.deepEqual({ ...d }, { theme: 'auto', language: 'auto', fontSize: 1, density: 'comfortable', logAuto: true, logInterval: 2, logLevel: 'all', logMask: true });
   assert.deepEqual(kit.FONT_CHOICES, [0.9, 1.0, 1.1, 1.25]);
   assert.deepEqual(kit.LOG_INTERVALS, [1, 2, 5, 10, 30]);
   const bad = kit.normalizePrefs({ theme: 'neon', language: 'fr', fontSize: 1.5, density: 'tiny', logAuto: 'true', logInterval: 3, logLevel: 'verbose', logMask: 0 });
-  assert.deepEqual({ ...bad }, { theme: 'auto', language: 'auto', fontSize: 1, density: 'comfortable', logAuto: false, logInterval: 2, logLevel: 'all', logMask: true, petEnabled: true });
+  assert.deepEqual({ ...bad }, { theme: 'auto', language: 'auto', fontSize: 1, density: 'comfortable', logAuto: false, logInterval: 2, logLevel: 'all', logMask: true });
   const good = kit.normalizePrefs({ theme: 'dark', language: 'en', fontSize: 1.25, density: 'compact', logAuto: false, logInterval: 30, logLevel: 'error', logMask: false });
-  assert.deepEqual({ ...good }, { theme: 'dark', language: 'en', fontSize: 1.25, density: 'compact', logAuto: false, logInterval: 30, logLevel: 'error', logMask: false, petEnabled: true });
+  assert.deepEqual({ ...good }, { theme: 'dark', language: 'en', fontSize: 1.25, density: 'compact', logAuto: false, logInterval: 30, logLevel: 'error', logMask: false });
   assert.equal(d.theme, 'auto'); assert.equal(d.fontSize, 1);
   const source = read('desktop/DesktopKit.ets');
   assert.match(source, /const store = await preferences\.getPreferences\(context, \{ name: DESKTOP_PREFS_NAME \}\)/);
@@ -171,11 +171,11 @@ test('settings appearance uses reactive localized native selectors and preserves
   assert.match(pane, /Select\(this\.selectLanguageOptions\(\)\)[\s\S]*?onLanguageChange\(LANGUAGE_OPTIONS\[index\]\.value\)/);
   assert.match(pane, /Select\(this\.selectFontOptions\(\)\)[\s\S]*?onFontChange\(FONT_CHOICES\[index\]\)/);
   assert.match(pane, /Button\(L\(this\.lang, '恢复默认字号', 'Reset text size'\)\)/);
-  assert.match(pane, /onPetChange\(on\)/);
+  assert.doesNotMatch(pane, /onPetChange|猫猫桌宠|Cat mascot/);
   const content = page.slice(page.lastIndexOf('  build()'));
   for (const card of ['appearancePane','networkSummary','platformSummary','backupDataSummary']) assert.match(content, new RegExp('this\\.' + card + '\\(\\)'));
   assert.doesNotMatch(content, /this\.sectionTabs\(\)/);
-  assert.equal(kit.normalizePrefs({...kit.DEFAULT_DESKTOP_PREFS,petEnabled:false}).petEnabled, false);
+  assert.equal('petEnabled' in kit.normalizePrefs({...kit.DEFAULT_DESKTOP_PREFS,petEnabled:true}), false);
 });
 
 test('site probe route identity follows the selected route, not volatile active-connection exits', () => {
@@ -326,4 +326,17 @@ test('desktop help uses native hover tips with click fallback and no permanent t
   assert.doesNotMatch(traffic,/Text\(L\(this.lang, '口径说明'/);
   assert.match(traffic,/if \(this.hourlyRolledNotice\(\)\) \{/);
   assert.match(traffic,/this\.confirmClearSelectedRange\(\)/);
+});
+
+
+test('desktop sidebar permanently displays actual connection phase; mascot is not exposed in this preview', () => {
+  const shell = read('pages/DesktopShell.ets');
+  const status = shell.slice(shell.indexOf('private statusColor()'), shell.indexOf('private go('));
+  assert.match(status, /phase === 'connected'\) return this\.p\(\)\.success/);
+  assert.match(status, /phase === 'checking'[^\n]+phase === 'connecting'[^\n]+phase === 'disconnecting'[^\n]+warning/);
+  assert.match(status, /return this\.p\(\)\.danger/);
+  assert.match(shell, /backgroundColor\(this\.statusColor\(\)\)/);
+  assert.match(shell, /accessibilityText\(this\.statusText\(\)\)/);
+  assert.match(shell, /desktopCore\.subscribe\(this\.coreListener\)/);
+  assert.doesNotMatch(shell, /DesktopCatPet|setPetEnabled|petEnabled/);
 });

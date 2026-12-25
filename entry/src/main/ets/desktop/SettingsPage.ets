@@ -93,8 +93,6 @@ export struct SettingsPage {
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
   @Prop theme: string = 'auto';
   @Prop language: string = 'auto';
-  @Prop petEnabled: boolean = true;
-  onPetChange: (v: boolean) => void = (v: boolean): void => {};
   onThemeChange: (v: string) => void = (v: string): void => {};
   onLanguageChange: (v: string) => void = (v: string): void => {};
   onFontChange: (v: number) => void = (v: number): void => {};
@@ -1043,12 +1041,6 @@ export struct SettingsPage {
         Select(this.selectFontOptions()).selected(FONT_CHOICES.indexOf(this.fontScale))
           .value(this.fontOptionLabel(this.fontScale)).font({ size: this.fs(13) }).height(34).backgroundColor(this.p().input).fontColor(this.p().text).menuBackgroundColor(this.p().surface).optionBgColor(this.p().surface).optionFontColor(this.p().text)
           .onSelect((index: number): void => { if (index >= 0 && index < FONT_CHOICES.length) this.onFontChange(FONT_CHOICES[index]); })
-      }.width('100%')
-      this.cardDivider()
-      Row() {
-        Text(L(this.lang, '猫猫桌宠', 'Cat mascot')).fontSize(this.fs(13)).fontColor(this.p().text).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.petEnabled }).selectedColor(this.p().accent)
-          .onChange((on: boolean): void => { this.onPetChange(on); })
       }.width('100%')
       Row({ space: 6 }) {
         Text(L(this.lang, '窗口尺寸变化不改变字号。', 'Window size does not change text size.')).fontSize(this.fs(11)).fontColor(this.p().muted).layoutWeight(1)

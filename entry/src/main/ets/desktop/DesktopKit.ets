@@ -15,7 +15,6 @@ export interface DesktopPrefsData {
   logInterval: number;
   logLevel: string;
   logMask: boolean;
-  petEnabled: boolean;
 }
 
 export const DEFAULT_DESKTOP_PREFS: DesktopPrefsData = {
@@ -26,8 +25,7 @@ export const DEFAULT_DESKTOP_PREFS: DesktopPrefsData = {
   logAuto: true,
   logInterval: 2,
   logLevel: 'all',
-  logMask: true,
-  petEnabled: true
+  logMask: true
 };
 
 export function L(lang: string, zh: string, en: string): string {
@@ -48,7 +46,7 @@ export function normalizePrefs(raw: DesktopPrefsData): DesktopPrefsData {
   return {
     theme: theme, language: language, fontSize: fontSize, density: density,
     logAuto: raw.logAuto === true, logInterval: logInterval, logLevel: logLevel,
-    logMask: raw.logMask !== false, petEnabled: raw.petEnabled !== false
+    logMask: raw.logMask !== false
   };
 }
 
@@ -63,8 +61,7 @@ export async function loadDesktopPrefs(context: common.Context): Promise<Desktop
       logAuto: Boolean(await store.get('logAuto', true)),
       logInterval: Number(await store.get('logInterval', 2)),
       logLevel: String(await store.get('logLevel', 'all')),
-      logMask: Boolean(await store.get('logMask', true)),
-      petEnabled: Boolean(await store.get('petEnabled', true))
+      logMask: Boolean(await store.get('logMask', true))
     };
     return normalizePrefs(raw);
   } catch (error) {
@@ -85,7 +82,6 @@ export async function saveDesktopPrefs(context: common.Context, data: DesktopPre
     await store.put('logInterval', normalized.logInterval);
     await store.put('logLevel', normalized.logLevel);
     await store.put('logMask', normalized.logMask);
-    await store.put('petEnabled', normalized.petEnabled);
     await store.flush();
   } catch (error) {
     throw error as Error;
