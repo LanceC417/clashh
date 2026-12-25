@@ -7,10 +7,11 @@
 <p align="center"><strong>鸿蒙原生 · 简洁易用 · 开源自由</strong></p>
 
 <p align="center">
-  基于 mihomo 的 HarmonyOS 原生网络代理客户端 · 鸿蒙电脑开发者预览。
+  基于 mihomo 的 HarmonyOS 原生网络代理客户端 · 手机 / 平板 / 鸿蒙电脑适配。
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/HarmonyOS-6.1%2B-2673FA" alt="HarmonyOS 6.1+">
   <img src="https://img.shields.io/badge/HarmonyOS%207-PC%20Preview-2673FA" alt="HarmonyOS 7 PC Preview">
   <img src="https://img.shields.io/badge/ArkTS-ArkUI-2673FA" alt="ArkTS / ArkUI">
   <img src="https://img.shields.io/badge/mihomo-源码构建-blue" alt="mihomo 源码构建">
@@ -19,8 +20,9 @@
 </p>
 
 <p align="center">
-  <a href="#电脑界面预览">界面预览</a> ·
-  <a href="#功能与体验">功能与体验</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#手机与平板端">手机与平板</a> ·
+  <a href="#鸿蒙电脑端">鸿蒙电脑</a> ·
   <a href="docs/guide/user-guide.md">电脑使用指南</a> ·
   <a href="docs/build.md">安装与构建</a> ·
   <a href="docs/release-notes/">更新记录</a> ·
@@ -33,15 +35,44 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 
 应用与内核封装源码开放，内核版本、适配补丁和构建流程均可查阅，支持开发者自行编译。ClashH 将安全、可靠与数据自主掌握作为设计原则，注重原生体验和长期维护，持续适配鸿蒙的新特性，为日常使用提供简洁而完整的体验。
 
-## 版本与开发状态
+## 版本与平台
 
-**当前分支：`feat/desktop-adaptation` · v0.2.0 / Build 1000011**
+| 平台 | 分支 | 当前版本 | 状态 |
+| --- | --- | --- | --- |
+| 手机 / 平板 | [main](https://github.com/LanceC417/clashh/tree/main) | v0.3.0 / Build 1000012 | 独立源码里程碑；已进行手机真机回归 |
+| 鸿蒙电脑 / 2in1 | [feat/desktop-adaptation](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation)（当前分支） | v0.2.0 / Build 1000011 | API 26 开发者预览；已实现桌面功能并通过模拟器部分验收，物理电脑待测试 |
 
-本分支专注鸿蒙电脑 / 2in1，已实现六个桌面模块并通过部分模拟器验收，欢迎具备物理鸿蒙电脑的开发者参与真机测试。尚未正式发版，不提供预编译安装包，也未合并主分支。
+本分支保留手机和平板兼容，并为 2in1 设备增加独立的电脑工作区；按设备类型选择界面。两端共享 mihomo 内核、配置仓库和网络服务基础。桌面版本不是主线 v0.3.0，也不是历史 v0.2.0 Git 标签；待社区真机验收通过后才合并主线。当前分支不提供正式发布的 PC 安装包。
 
-手机与平板端请访问 [main 分支](https://github.com/LanceC417/clashh/tree/main)（v0.3.0 / Build 1000012）。当前桌面版本与手机主线、历史 v0.2.0 Git 标签独立。
+## 界面预览
 
-## 原生电脑体验
+<table>
+  <thead>
+    <tr>
+      <th width="50%">手机 / 平板 · 原生移动界面</th>
+      <th width="50%">鸿蒙电脑 · 窗口化工作区</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" valign="middle">
+        <img src="docs/screenshots/01-home.png" width="45%" alt="手机版首页：连接、流量、分流与节点">
+        <img src="docs/screenshots/03-config.png" width="45%" alt="手机版配置：导入与切换">
+      </td>
+      <td align="center" valign="middle">
+        <img src="docs/screenshots/desktop/01-overview.jpeg" width="98%" alt="电脑概览：TUN、本地代理、实时流量、当前配置和网络状态">
+      </td>
+    </tr>
+    <tr>
+      <td align="center"><a href="#手机与平板端">移动端功能与更多截图</a></td>
+      <td align="center"><a href="#鸿蒙电脑端">电脑端功能与更多截图</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<sub>移动端为已脱敏的历史界面预览；电脑端为 HarmonyOS 7 / API 26 MateBook Pro 模拟器当前版本的实际普通窗口截图，概览显示本地代理已连接状态，其他页面为断开状态。非 HTML 设计稿，非电脑真机截图。若图片暂未加载，可直接查看 <a href="docs/screenshots/">移动端原图</a> 或 <a href="docs/screenshots/desktop/">电脑端原图</a>。</sub>
+
+## 鸿蒙电脑端
 
 面向 HarmonyOS 7（API 26）ARM64 电脑 / 2in1，从交互结构、排布、连接生命周期、内核资源和本机流量统计独立适配，而不是将手机布局直接放大。
 
@@ -49,11 +80,8 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 - **桌面连接状态**：左侧导航底部常驻状态灯，由真实核心快照更新；未连接或异常为红色，已连接为绿色，检查、连接和断开过程中为琥珀色，并提供文本状态提示。无互动、无装饰性动画。
 - **原生交互**：数据表格、搜索与筛选、按需展开、鼠标悬浮提示、原生设置弹窗和快捷键；功能与说明就近展示，不需要滚到页面底部寻找编辑入口。
 
-## 电脑界面预览
+### 更多电脑界面
 
-<p align="center">
-  <img src="docs/screenshots/desktop/01-overview.jpeg" width="95%" alt="概览：TUN、本地代理、实时流量、当前配置和网络状态">
-</p>
 <p align="center">
   <img src="docs/screenshots/desktop/02-proxy.jpeg" width="48%" alt="代理：代理组、节点、测速与资源">
   <img src="docs/screenshots/desktop/03-config.jpeg" width="48%" alt="配置：本地 YAML、订阅、规则覆写与生效预览">
@@ -65,10 +93,6 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 <p align="center">
   <img src="docs/screenshots/desktop/06-settings.jpeg" width="72%" alt="设置：外观、网络与内核、电脑端增强、备份与本地数据">
 </p>
-
-<sub>HarmonyOS 7 / API 26 MateBook Pro 模拟器的实际窗口化截图，配置来自本地测试样例；非 HTML 设计稿、非真机截图。概览为实际启动本地代理后的绿色状态灯，其他页面为断开后的红色状态灯；流量页展示模拟器实际测试产生的本地记录。</sub>
-
-## 功能与体验
 
 ### 1. 概览：连接、配置、实时流量、网络状态
 
@@ -124,9 +148,68 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 
 本地代理已完成 PC 模拟器真实 HTTP/SOCKS5 握手及请求验证；桌面窗口化 UI、Provider 更新、日志、账本持久化、快捷键和状态栏注册/注销已在模拟器验证部分场景。系统级 TUN 授权、真实路由、休眠唤醒、网络切换、物理设备状态栏/快捷键及文件授权仍须真机逐项验收；普通应用无法设置系统全局代理或保证第三方应用准确归因。尚未开放的能力不以模拟实现代替。更多说明见 [电脑使用指南与真机测试清单](docs/guide/user-guide.md#真机验收清单)。
 
+## 手机与平板端
+
+HarmonyOS 6.1（API 23）及以上的 ARM64 设备，目标 SDK 26。以主线 [手机／平板使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md) 和 [v0.3.0 更新说明](docs/release-notes/v0.3.0.md) 为准。
+
+### 更多手机界面
+
+<details>
+<summary>工具、配置详情、配置左滑操作和启动页</summary>
+
+<p align="center">
+  <img src="docs/screenshots/04-tools.png" width="45%" alt="工具：连接诊断、资源与设置">
+  <img src="docs/screenshots/05-config-detail.png" width="45%" alt="配置详情：名称、备注与保存">
+</p>
+<p align="center">
+  <img src="docs/screenshots/07-config-swipe.png" width="45%" alt="配置左滑：编辑、更新、删除">
+  <img src="docs/screenshots/06-startup.png" width="45%" alt="ClashH 启动画面">
+</p>
+
+</details>
+
+### 手机与平板功能
+
+#### 原生体验，轻松上手
+
+- **HarmonyOS 原生设计**：原生导航、沉浸光感、系统材质的悬浮胶囊与弹窗，支持深浅色和中英文切换，并随窗口尺寸调整布局。
+- **一站式首页**：连接与断开、规则／全局／直连模式切换、代理组与节点选择集中呈现，常用操作触手可及。
+- **灵活测速**：支持单节点测速和整组延迟测试，清晰区分加载、测速中、超时与历史结果。
+- **桌面服务卡片**：提供 2×1 宽条卡片，显示当前配置、节点及连接状态，并支持快捷连接和断开，具体效果取决于设备与系统能力。
+
+#### 配置、订阅与流量管理
+
+- **多种导入方式**：支持 HTTP(S) 订阅、可识别的节点分享链接、本地 Clash/mihomo YAML 文件，以及相机和相册二维码导入。
+- **多配置管理**：点击卡片切换配置，左滑编辑／更新／删除，右滑置顶／取消置顶。各配置独立保存，排序不影响当前选择。
+- **自动检查与订阅更新**：每份 HTTPS 订阅可独立开启前台自动检查，分别记录最近检查时间与配置更新时间，清楚呈现更新状态。
+- **配置保护与恢复**：订阅更新前保留可恢复副本，出现异常时尝试回退；无法确认恢复成功时保留救援入口，避免再次更新覆盖可用配置。
+- **独立流量统计**：区分实时上下行、本次连接累计、每份配置的本机月度用量，以及订阅方提供的套餐余额和到期信息。
+- **进阶网络设置**：支持 DNS、混合代理端口及规则模式下的国内直连设置。
+
+#### 数据保护与诊断
+
+- **本地加密备份**：无需注册账号，使用密码加密导出配置、节点选择、置顶顺序和受支持的设置，自主选择文件保存位置。
+- **可控的数据恢复**：先解密预览，再选择合并或替换。恢复在 VPN 断开时进行，不会自行发起连接。
+- **连接详情与请求记录**：查看活跃连接、代理链、匹配规则及流量，支持关闭单条或全部活跃连接。
+- **日志与诊断**：提供分级日志、运行检查与 Geo 资源状态。诊断报告可预览、复制和分享，摘要不包含原始日志、订阅地址、节点或目标地址。
+
+详细功能、操作步骤及使用范围见 [手机／平板使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md)。
+
+### 手机与平板的后台保活与断线恢复
+
+移动端当前不包含独立常驻守护进程，而是在 VPN 已运行时向 HarmonyOS 申请长时任务，尽量延后应用退到后台后被系统挂起。保活能否生效取决于设备、系统版本、用户授权与调度策略，无法保证所有场景下持续在线。
+
+- **申请时机**：应用正在前台使用时，连接成功后暂不申请长时任务，避免亮屏使用也出现后台通知；退到后台且系统 VPN 仍在线时再申请。桌面卡片在后台发起连接时，会在连接流程中提前申请。主动断开或连接失败时，停止并释放长时任务。
+- **申请方式**：在支持的设备上先尝试特殊场景长时任务（`specialScenarioProcessing`）；未获支持或授权时回退到数据传输长时任务（`dataTransfer`），并尝试将系统通知替换为自定义实况窗样式，失败则保留系统默认通知。数据传输任务运行期间每 8 分钟尝试刷新一次通知模板，降低因长时间无进度更新被系统取消的风险。自定义通知是连接状态模板，不显示实时速率或真实传输进度。
+- **不要划掉任务通知**：长时任务通知由系统显示、应用不能隐藏，是后台任务仍在运行的声明。划掉或清除该通知会被系统视为取消长时任务，后台保护随即失效；此时 VPN 可能仍在线，界面未必立即显示断线。此后应用在后台可能被挂起，并在一段时间后断线，已在线时不会为了“恢复保活”而主动重连 VPN。
+- **自动恢复的条件**：应用会结合系统 VPN 状态与连接意图复核，只有系统 VPN 确实已断开（等待约 850 毫秒后复查仍断开）、用户仍希望连接且当前配置可用于连接时，才尝试自动恢复。系统 VPN 在线、状态查询失败或正在切换时不重复重连；用户主动断开后不会自动重连。恢复失败会保留连接意图，等待后续有效触发再尝试，不会无间隔地循环重连。
+- **能力边界**：长时任务未获批准、通知被取消、应用进程被系统挂起或回收、系统待机策略限制等情况，都可能使保活或自动恢复失效。重新打开应用、应用回到前台或系统再次提供执行机会时会重新核对状态并按条件尝试恢复，但不保证成功，也不保证及时断线提醒。
+
+> 排查说明：应用只在本机缓存中保留最近一次长时任务取消的时间与数字原因码。任务取消与 VPN 实际断开可能发生在不同时间，单条记录不能直接证明断线原因。相关实现见 [BackgroundKeeper.ets](entry/src/main/ets/service/BackgroundKeeper.ets)、[EntryAbility.ets](entry/src/main/ets/entryability/EntryAbility.ets) 与 [VpnRecovery.ets](entry/src/main/ets/service/VpnRecovery.ets)。
+
 ## 技术实现
 
-ClashH 电脑端采用鸿蒙原生应用架构，桌面 UI 通过本地 RPC 访问内核，使用独立流量账本；TUN 接入由系统 VPN 扩展负责。
+ClashH 采用鸿蒙原生应用架构。手机/平板与电脑使用各自的 ArkUI 页面，共用配置和核心能力。电脑增加本地 RPC 宿主以及独立流量账本。
 
 ```mermaid
 flowchart LR
@@ -148,7 +231,7 @@ flowchart LR
 | 网络层 | HarmonyOS VPN 扩展、电脑本地回环代理宿主、mihomo、gVisor 网络栈 |
 | 内核构建 | mihomo `Alpha` @ `f295ba6`，锁定上游提交，通过 go-ohos 与 OHOS NDK 构建 |
 | 进程通信 | LocalSocket + RPC，NAPI 连接 ArkTS 与 Go 内核 |
-| 数据存储 | 本地配置与偏好、ArkData relationalStore 长期流量账本 |
+| 数据存储 | 本地配置与偏好、移动端月度统计、电脑端 ArkData relationalStore 长期流量账本 |
 | 密码学 | HarmonyOS CryptoArchitectureKit，AES-256-GCM 与 PBKDF2-SHA256 |
 
 ### 为可靠性和可维护性做了什么？
@@ -190,8 +273,8 @@ flowchart LR
 
 | 项目 | 要求 |
 | --- | --- |
-| 系统 | HarmonyOS 7（API 26），目标 SDK 26 |
-| 设备 | ARM64 鸿蒙电脑 / 2in1 |
+| 系统 | 手机 / 平板 HarmonyOS 6.1（API 23）及以上；电脑 HarmonyOS 7（API 26），目标 SDK 26 |
+| 设备 | ARM64 鸿蒙设备；电脑分支需 PC / 2in1 |
 | 构建 | DevEco Studio、本地签名、go-ohos 工具链 |
 | 配置 | 自备有权使用的代理订阅、节点链接或 Clash/mihomo YAML |
 
@@ -202,21 +285,23 @@ flowchart LR
 | 远程订阅 | HTTP / HTTPS 地址；支持 Clash / mihomo YAML、分享链接列表及普通或 URL-safe Base64 编码的列表。 |
 | 节点分享链接 | Shadowsocks（SS）、ShadowsocksR（SSR）、VMess、VLESS、Trojan、Hysteria、Hysteria2（含 hy2）、TUIC、AnyTLS；单条或多行链接可在本地转换为配置。 |
 | 本地配置 | Clash / mihomo YAML 文件，由内核校验及加载。 |
-| 导入方式 | 粘贴链接、系统文件选择器、手动新建本地 YAML。 |
+| 导入方式 | 粘贴链接、系统文件选择器；手机/平板支持相机 / 相册二维码识别，电脑支持手动新建本地 YAML。 |
 
 远程订阅需要访问订阅服务；单节点分享链接直接在本地解析，不需要下载订阅。HTTPS 为推荐方式，HTTP 在明确确认明文传输风险后允许手动导入，前台自动检查仅支持 HTTPS。协议字段和传输方式最终以当前内核与解析器支持范围为准；Xray 完整 JSON、专有加密订阅和未识别的分享链接并非通用 Clash 格式，不承诺直接兼容。
 
 ### 快速开始
 
-1. 检出当前桌面分支，按 [电脑构建指南](docs/build.md) 编译并安装。
+1. 选择对应分支，按 [电脑构建指南](docs/build.md) 或 [手机／平板构建指南](https://github.com/LanceC417/clashh/blob/main/docs/build.md) 编译并安装。
 2. 在「配置」导入已有订阅、链接或文件，点击所需配置。
-3. 回到概览选择 TUN / 本地代理及分流模式，再按需连接；TUN 需要系统 VPN 授权。
+3. 手机回到首页选择分流模式并连接，完成系统 VPN 授权；电脑回到概览选择 TUN / 本地代理，再按需连接。
 
 首次使用可从规则模式开始。不需要额外注册 ClashH 账号。
 
-原生窗口及电脑状态栏和全局快捷键等依赖系统能力。实际 TUN 路由和 VPN 连通性需真机验证。
+沉浸光感、移动端桌面卡片、电脑状态栏和全局快捷键等依赖系统能力。实际 TUN 路由和 VPN 连通性需真机验证。
 
 ## 从源码构建
+
+手机及平板的构建请检出 main 并阅读 [主线构建指南](https://github.com/LanceC417/clashh/blob/main/docs/build.md)。下列为**电脑开发者预览**构建命令。
 
 准备支持 API 26 的 DevEco Studio（SDK 与 NDK）、Node.js 24、Git、Python 3、go-ohos（锁定版本见 [内核说明](kernel/README.md)）。
 
@@ -271,6 +356,6 @@ ClashH 采用 **GPL-3.0-only** 开源许可。感谢 [mihomo](https://github.com
 
 ## 隐私政策
 
-首启显示完整本地隐私政策，明确同意当前版本后才进入业务页面；不同意不进入、不删除已有数据。电脑端可从设置页离线再次阅读。官网政策源文件见 [隐私政策](website/public/privacy.html)。
+首启显示完整本地隐私政策，明确同意当前版本后才进入业务页面；不同意不进入、不删除已有数据。手机/平板及电脑均可在应用内再次离线阅读。官网政策源文件见 [隐私政策](website/public/privacy.html)。
 
 隐私政策以官网 HTML 为文案来源；涉及处理方式变化时同时同步各语言本地资源、递增 FirstLaunchPrivacy 中的政策版本，并运行 `python3 scripts/check-privacy-policy.py` 和 `node --test scripts/privacy-policy.test.mjs`。
