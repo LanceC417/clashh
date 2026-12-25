@@ -1,6 +1,6 @@
 # ClashH API 协议
 
-ClashH 的接口分为两层：
+适用：桌面适配分支。ClashH 的接口分为两层（桌面本地宿主与 VPN 扩展共用 RPC 契约）：
 
 - **NAPI**：VPN 扩展进程内的 ArkTS 代码直接调用 `libflclash.so`（mihomo 内核 + Go 适配层）。
   声明文件为 `proxy_core/src/main/cpp/types/libflclash/Index.d.ts`，导出注册在
@@ -75,8 +75,10 @@ ClashH 的接口分为两层：
 
 | 函数 | 签名 | 说明 |
 | --- | --- | --- |
-| `startLog` | `(callback: (message, value) => void) => void` | 注册日志回调；`value` 为 `LogInfo` JSON |
-| `stopLog` | `() => void` | 停止日志回调 |
+| `startLog` | `() => void` | 启用原生有界日志缓冲 |
+| `drainLogs` | `(maxItems?: number, maxBytes?: number) => string` | 同步拉取并移除日志条目，返回 JSON 数组字符串 |
+| `updateProvider` | `(name: string) => Promise<void>` | 调用内核真实资源更新，仅成功时完成 |
+| `stopLog` | `() => void` | 停止订阅并清空原生缓冲 |
 | `startIpc` | `(path: string) => void` | 启动 Go 侧 Unix socket IPC 服务（旧路径，当前无 ArkTS 调用点） |
 
 ### 1.6 未声明的 Go 导出
@@ -177,18 +179,18 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 值 | 方法 | 参数 | 结果 | 状态 |
 | --- | --- | --- | --- | --- |
 | 0 | QueryTrafficNow | `[]` | `TrafficInfo` JSON | 实现 |
-| 1 | QueryTunnelState | `[]` 或 `['core-only']` | `TunnelStateResponse`；`core-only` 时仅 `{running}` | 实现 |
+| 1 | QueryTunnelState | `[]` 或 `['core-only']` | `TunnelStateResponse`；`core-only` 时返回 `{running,localRunning}` | 实现 |
 | 2 | QueryTrafficTotal | `[]` | `TotalTrafficInfo` JSON | 实现 |
 | 3 | QueryProxyGroup | `[]` | `ProxiesEnvelope`（`{proxies, mode}`） | 实现 |
 | 4 | QueryProviders | `[]` | 外部 provider 列表 JSON | 实现 |
 | 5 | ChangeProxy | `[group, proxy]` | `{"status":"ok"}` | 实现（串行） |
 | 6 | HealthCheck | `[name]` | 单节点延迟结果 JSON | 实现 |
-| 7 | UpdateProvider | - | - | 未实现 |
+| 7 | UpdateProvider | `[name]` | `{"status":"ok"}`；失败 RPC error | 实现 |
 | 8 | UploadProvider | - | - | 未实现 |
 | 9 | QueryConnections | `[]` 或 `['with-monthly']` | `ConnectionsResponse`；`with-monthly` 时返回 `TrafficAccountingSample` | 实现 |
 | 10 | CloseConnection | `[id]` | `{"status":"ok"}` | 实现 |
 | 11 | ClearConnections | `[]` | `{"status":"ok"}` | 实现 |
-| 12 | Load | `[profileId]` | `updateConfig` 的成功结果 | 实现（串行） |
+| 12 | Load | `[profileId, ruleEnvelope?]` | `updateConfig` 的成功结果 | 实现（串行） |
 | 13 | StartClash | `[]` | `{"status":"ok","running":true}` | 实现（串行） |
 | 14 | StopClash | `[]` | `{"status":"ok"}` | 实现（串行） |
 | 15 | ValidConfig | `[yaml]` | 校验结果 JSON | 实现 |
@@ -211,6 +213,10 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 | 32 | HealthCheckBatch | `[namesJson]` | 延迟结果数组 JSON | 实现 |
 | 33 | GetVersion | `[]` | `{"version":"..."}` | 实现 |
 | 34 | GetMemory | `[]` | `MemoryInfo` JSON | 实现 |
+| 35 | StartLocalProxy | `[]` | 本地监听器状态 JSON（含 running、profileId、startedAt、mixedPort、listenAddress） | 桌面宿主；真实协议握手自检 |
+| 36 | StopLocalProxy | `[]` | 本地监听器状态 JSON | 桌面宿主；停止监听而不销毁内核 |
+| 37 | PreviewProfile | `[profileId, ruleEnvelope, optionsJson]` | DesktopConfigPreview JSON | 仅 2in1，只准备请求不加载 |
+| 38 | QueryAppliedProfile | `[]` | DesktopConfigPreview JSON | 仅 2in1，最近成功下发请求 |
 
 `Load`、`StartClash`、`StopClash`、`SetOptionState`、`SetSystemDns`、`ChangeProxy` 会修改
 内核或配置状态，由 `ClashVpnAbility` 的串行队列处理；其余方法与它们并发执行。
@@ -219,8 +225,8 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 
 - `QueryTunnelState`：默认返回
   `{"running":bool,"profileId":string,"optionsSig":string}`，`running` 要求内核标记为运行，
-  且系统 VPN 网卡未被明确判定为不存在；`params[0] === 'core-only'` 时只返回
-  `{"running":bool}`，供首页轮询。
+  且系统 VPN 网卡未被明确判定为不存在；完整响应另含 configRevision、localRunning、localStartedAt、localMixedPort；`params[0] === 'core-only'` 时返回
+  `{"running":bool,"localRunning":bool}`，供状态轮询。
 - `QueryProxyGroup`：内核返回裸代理表时包装为 `{"proxies":{...},"mode":"rule|global|direct"}`。
 - `QueryConnections`：`with-monthly` 返回
   `{"connections":"<ConnectionsResponse JSON>","monthly":MonthlyTrafficSnapshot,"anchor":SessionAnchor|null}`；
@@ -232,8 +238,8 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
 - `SetOptionState`：`optionsJson` 为 `OptionState`；第二个参数为 `true` 时调用方会自行 `Load`，
   服务端不再重载配置，避免一次连接流程解析两遍配置。
 - `SetSystemDns`：只接受字符串。
-- `SetLogObserver`：注册后每条日志以 `key=0`、`method=22` 推送，`result` 为 `LogInfo` JSON。
-- `HealthCheck`：发布路径的手机/平板界面采用独立单节点 RPC、共享最多 6 个同时在途的请求；
+- `SetLogObserver`：注册后服务端定期 drainLogs 读取有界原生缓冲，每条日志以 `key=0`、`method=22` 推送，`result` 为 `LogInfo` JSON。
+- `HealthCheck`：手机/平板及桌面界面采用独立单节点 RPC、共享最多 6 个同时在途的请求；
   只有取得执行名额后才开始计算 8 秒 RPC 时限（内核仍为 5 秒），完成一个即显示一个，
   不测试 REJECT/REJECT-DROP，配置切换或离开页面作废旧结果与待执行任务。默认 URL 是
   `https://www.gstatic.com/generate_204`（同一测试服务，HTTPS 避免部分 HTTP 拦截与重复 HEAD 问题）。
@@ -241,8 +247,8 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   兼容旧内核的 -1；RPC/格式异常独立显示测试失败，不伪造节点超时。日志只记录分类、阶段和耗时，不包含节点、目标地址或凭据。
   未连接 VPN 时，显式测速会按需加载当前配置的预览内核，不建立 TUN；测速期间延后自动释放，结束后仍允许空闲清理。
 - `HealthCheckBatch`：兼容保留的整批 RPC，`namesJson` 是节点名数组的 JSON 字符串；服务端每批 8 个节点并发测速，
-  返回各节点 `asyncTestDelay` 结果的 JSON 数组；新手机/平板界面不再使用单个长时限批量请求。
-- 未实现的方法（7、8、17、18、28、29、31）统一返回 `暂不支持的 RPC 方法: <method>`。
+  返回各节点 `asyncTestDelay` 结果的 JSON 数组；当前界面不再依赖单个长时限批量请求。
+- 未实现的方法（8、17、18、28、29、31）统一返回 `暂不支持的 RPC 方法: <method>`。
 
 ### 2.7 Go 侧 IPC 说明
 

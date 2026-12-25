@@ -1,6 +1,6 @@
 # ClashH 架构设计
 
-> 版本：v0.2（2026-12，公开源码审计轮）
+> 适用：feat/desktop-adaptation，鸿蒙电脑开发者预览；下文通用架构与手机 VPN 路径仍保留。
 
 本文描述公开源码构建的架构，内核源码来源及锁定版本见 [kernel/README.md](../../kernel/README.md)。
 
@@ -18,6 +18,16 @@ flowchart TB
   B -->|"NAPI（进程内直调）"| C
   C -->|"TUN fd"| D
 ```
+
+### 鸿蒙电脑入口与宿主
+
+`EntryAbility` 依据 `deviceInfo.deviceType === '2in1'` 进入 `pages/DesktopShell`，其余设备保持移动端 Index。桌面壳六页均通过同一套真实服务：`DesktopCoreService` 管理连接、配置和状态；`DesktopLocalHost` 在 UI 进程建立 LocalSocket RPC 宿主供本地代理、离线预览/测速，而 TUN 走系统 VPN 扩展。两者通过串行宿主租约安全切换，重启 UI 时先核对实际 VPN 状态再接管已有连接，不重复创建核心。仅启动本地代理不创建虚拟网卡或修改系统全局代理。
+
+- `DesktopConfigDraftStore` 持久化本地新建、原文和规则草稿，独立于运行配置；`ProfileRepository` 管理配置来源、安全副本及删除/更新保护。
+- `CoreSession` 通过真实加载构建器提供待应用、差异与最近成功下发检查，不将准备请求称为内核规范化结果。
+- 日志由 NAPI 有界缓冲取出，再由 RPC 推送；Provider 更新通过真实内核 API。
+- `DesktopTrafficLedger` 在 Ability 启动业务后采样，`DesktopTrafficStore` 用 ArkData relationalStore 事务保存小时/日聚合和配置、真实出口明细；不可靠归因保留未知。
+- `DesktopPlatformService` 管理状态栏、快捷键、开机自启能力查询。系统不授权的能力明确提示，物理 PC 验收仍必需。
 
 ## 2. 为什么用 NAPI + 进程内内核
 

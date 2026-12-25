@@ -1,5 +1,7 @@
 # 从源码构建与运行
 
+本指南适用于 `feat/desktop-adaptation` 鸿蒙电脑开发者预览（v0.2.0 / 1000011，API 26 PC / 2in1）。手机/平板主线指南见 [main](https://github.com/LanceC417/clashh/blob/main/docs/build.md)。
+
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
 > 项目只发布源码，不提供预编译 HAP 或内核文件。请按[内核版本与补丁](../kernel/README.md)中的说明构建，不使用来源不明的旧二进制文件。
@@ -14,17 +16,17 @@
 | [DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio/) | 支持 API 26 的版本 | 提供 HarmonyOS SDK、NDK 与 hvigor |
 | HarmonyOS SDK | `compatibleSdkVersion 6.1.0(23)`、`targetSdkVersion 26.0.0` | 见 `build-profile.example.json5` |
 | HarmonyOS NDK | 随 DevEco 提供 | 提供 OHOS clang、sysroot 与 libc |
-| go-ohos | OpenHarmony SIG Go 工具链（Go 1.22 或项目实际使用版本） | 需能以 `go-ohos` 命令调用；支持 arm64 |
+| go-ohos | OpenHarmony SIG Go 工具链（Go 1.24.5，见内核 README 固定提交） | 需能以 `go-ohos` 命令调用；支持 arm64 |
 | Git | 任意较新版本 | 初始化内核时需要访问 GitHub |
 | Python | Python 3 | 生成鸿蒙 TUN 编译时的依赖 overlay |
-| 测试设备 | HarmonyOS ARM64 真机（可选） | VPN/TUN 只能在真机验证；模拟器不足以验证 VPN |
+| 测试设备 | HarmonyOS 7 API 26 ARM64 PC / 2in1（模拟器可用于界面及本地代理） | 物理设备验收仍必需；模拟器不证明真实 TUN 路由 |
 
 go-ohos 的获取与安装以 OpenHarmony SIG Go 发布说明为准。遇到工具链兼容问题，请与构建脚本要求核对。
 
 ## 2. 获取源码并初始化内核
 
 ```bash
-git clone https://github.com/LanceC417/clashh.git
+git clone --branch feat/desktop-adaptation https://github.com/LanceC417/clashh.git
 cd clashh/proxy_core/src/flclash
 ./init_core.sh
 ```
@@ -81,6 +83,15 @@ export GO_OHOS=/path/to/go-ohos        # 或已加入 PATH 的 go-ohos
 - 构建脚本用临时 Go overlay 适配鸿蒙 VPN API 返回的已知虚拟网卡描述符：gVisor 不再对这类已知类型的描述符执行额外的套接字类型探测。其他描述符仍走原来的检测；运行时权限和读写校验不变。标准缓存与依赖文件不被修改。
 - 构建成功后请按下一节核对实际内核产物。
 
+从仓库根目录运行（仅对当前源码重新构建的产物记录）：
+
+```bash
+python3 scripts/check-desktop-native-artifact.py --record
+python3 scripts/check-desktop-native-artifact.py
+```
+
+桌面桥使用新的 NAPI 日志轮询和 Provider 更新方法，禁止复用旧预编译库。
+
 ## 4. 校验产物
 
 从 `clashh/proxy_core/src/flclash` 目录执行：
@@ -117,7 +128,9 @@ go version -m /tmp/hap-libflclash.so
 3. 在 **File → Project Structure → Signing Configs** 配置自动签名或导入本地调试证书，
    本机签名配置可由 DevEco 保存到忽略的 `.sign/sign-config.json5` 或 `build-profile.json5`。真机必须选择 `development + debug` 并绑定调试 Profile；市场包使用 `default + release` 并绑定独立发布 Profile；
 4. 等待依赖同步完成，选择 `entry`，点击 **Run**；
-5. 首次打开配置页导入配置，点击卡片选中所需配置，回到首页点击连接，按系统提示授予 VPN 权限。
+5. 选择 API 26 PC / 2in1 目标设备。首次同意隐私政策后，在「配置」导入测试配置并设为当前；在「概览」选择 TUN 或本地代理。TUN 需系统 VPN 授权，本地代理需要目标应用主动使用回环端口。
+
+**注意版本冲突**：本分支仍为 v0.2.0 / 1000011，共用 com.clashh.app；手机主线 v0.3.0 / 1000012，不能强行降级。独立测试环境优先，不卸载个人数据。
 
 签名材料只保留在本机，不要提交。提交前可运行只读检查：
 
@@ -129,7 +142,9 @@ go version -m /tmp/hap-libflclash.so
 
 ```bash
 # 从仓库根目录，使用 Node.js 24
-node --test tools/*.test.mjs
+node --test tools/*.test.mjs scripts/privacy-policy.test.mjs
+python3 scripts/check-privacy-policy.py
+python3 scripts/check-desktop-native-artifact.py
 bash scripts/check-no-secrets.sh
 ```
 

@@ -416,3 +416,18 @@ interface TrafficBreakdown {
 
 - mihomo 规则列表（`/rules`）当前没有 ArkTS 模型；连接条目只保留 `rule` 与 `rulePayload` 字符串。
 - 应用设置不在 `proxy_core` 的 models 中，由 UI 层自行维护。
+
+## 桌面本地模型（feat/desktop-adaptation）
+
+这些模型属于应用层，不是对外网络 API；字段以链接源码为准。
+
+| 模型 | 关键语义与来源 |
+| --- | --- |
+| DesktopCoreSnapshot | [DesktopCoreService.ets](../../entry/src/main/ets/desktop/DesktopCoreService.ets)：phase（unconfigured/disconnected/checking/connecting/connected/disconnecting/error）、kind（tun/local）、profileId、mode、port、up/down、sessionUp/sessionDown、activeConnections；selectedRoute 为内核所选策略，currentNode 仅归纳活动连接叶子出口，无证据为空 |
+| DesktopConfigDraft | [DesktopConfigDraft.ets](../../entry/src/main/ets/desktop/DesktopConfigDraft.ets)：schema、uid、name、body、baseline、savedAt；本机持久草稿，与已保存配置分开 |
+| DesktopConfigPreview | [CoreSession.ets](../../entry/src/main/ets/service/CoreSession.ets)：通过 PreviewProfile / QueryAppliedProfile 返回真实构建的准备请求或最近成功下发，不是内核内部归一化结果 |
+| DesktopTrafficDocument / DesktopTrafficExportEnvelope | [DesktopTrafficLedger.ets](../../entry/src/main/ets/desktop/DesktopTrafficLedger.ets)：本地小时/日聚合及 profileNames，按配置 ID 和实际出口归因；未归因字节不猜测，导入仅替换本地账本聚合 |
+| ProbeOutcome / MonitorLogEntry | [DesktopMonitorService.ets](../../entry/src/main/ets/desktop/DesktopMonitorService.ets)：真实网站探测的状态、耗时和失败分类；日志分级与脱敏 |
+| DesktopPlatformFlags | [DesktopPlatformShared.ets](../../entry/src/main/ets/desktop/DesktopPlatformShared.ets)：状态栏与快捷键的用户请求偏好，不等于平台注册成功 |
+
+账本存储见 [DesktopTrafficStore.ets](../../entry/src/main/ets/desktop/DesktopTrafficStore.ets)，使用事务保存聚合与最近 7 天审计样本；长期聚合不按月重置。所有统计仅覆盖本应用实际接管流量。
