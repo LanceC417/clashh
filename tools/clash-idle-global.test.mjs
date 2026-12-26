@@ -26,12 +26,15 @@ test('idle mihomo snapshots clear old rows, retain counters and recover after a 
   assert.deepEqual(parseConnections('{"connections":[]}').connections, []);
 });
 
-test('refresh is outside the nonempty branch, close all remains guarded', () => {
+test('manual refresh clears error backoff and invokes the existing loader once', () => {
   const page = read('pages/ConnectionsPage');
-  const body = page.slice(page.indexOf('  build()'), page.indexOf('  private DiagCard()'));
-  assert.ok(body.includes('app.string.common_refresh'));
-  assert.ok(body.indexOf('app.string.common_refresh') < body.indexOf('if (this.items.length === 0)'));
-  assert.match(body, /if \(this.items.length > 0\) \{\s*Button\(\$r\('app.string.connections_close_all'/);
+  const method = page.slice(page.indexOf('  private refreshManually()'), page.indexOf('  async refresh()'));
+  const refreshManually = new Function(stripTypeScriptTypes('class Page {' + method + '}') +
+    ';return Page.prototype.refreshManually;')();
+  let calls = 0;
+  const view = {nextRetryAt:Date.now()+3000,refresh(){calls++;assert.equal(this.nextRetryAt,0);}};
+  refreshManually.call(view);
+  assert.equal(calls,1);
 });
 
 const table = () => ({
