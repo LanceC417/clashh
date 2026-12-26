@@ -15,6 +15,7 @@ import { showClashToast } from '../common/ClashPopup';
 
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { ClashClient, ClashClientState, ConnectionInfo, I18n, RpcMethod } from 'proxy_core';
+import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import bundleManager from '@ohos.bundle.bundleManager';
@@ -43,6 +44,7 @@ interface DiagCheck {
 @Component
 export struct ConnectionsPage {
   private destinationTitle: NavigationTitleOptions = immersiveDestinationTitle();
+  private readonly refreshIcon: SymbolGlyphModifier = new SymbolGlyphModifier($r('sys.symbol.arrow_clockwise'));
   private client: ClashClient = ClashClient.getInstance();
   private store: ConnectionListStore = new ConnectionListStore();
   @State items: ConnectionInfo[] = [];
@@ -93,6 +95,11 @@ export struct ConnectionsPage {
     this.stale = this.store.state.stale;
     this.loaded = this.store.state.loaded;
     this.lastSuccessAt = this.store.state.lastSuccessAt;
+  }
+
+  private refreshManually(): void {
+    this.nextRetryAt = 0;
+    void this.refresh();
   }
 
   async refresh(): Promise<void> {
@@ -363,27 +370,28 @@ export struct ConnectionsPage {
               }.width('100%')
             }
           }
-          ListItem() {
-            Row() {
-              if (this.items.length > 0) {
-                Text(this.stale ? I18n.t('connections_active_header_stale', this.items.length) : I18n.t('connections_active_header', this.items.length))
-                  .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-              } else {
-                Blank()
-              }
-              Button($r('app.string.common_refresh'), { type: ButtonType.Normal })
-                .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
-                .enabled(this.kernelConnected)
-                .onClick(() => {
-                  this.nextRetryAt = 0;
-                  this.refresh();
-                })
-              if (this.items.length > 0) {
-                Button($r('app.string.connections_close_all'), { type: ButtonType.Normal })
-                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
-                  .onClick(() => { this.closeAll(); })
-              }
-            }.width('100%')
+          if (DESKTOP_DEVICE || this.items.length > 0) {
+            ListItem() {
+              Row() {
+                if (this.items.length > 0) {
+                  Text(this.stale ? I18n.t('connections_active_header_stale', this.items.length) : I18n.t('connections_active_header', this.items.length))
+                    .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+                } else {
+                  Blank()
+                }
+                if (DESKTOP_DEVICE) {
+                  Button($r('app.string.common_refresh'), { type: ButtonType.Normal })
+                    .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                    .enabled(this.kernelConnected)
+                    .onClick(() => { this.refreshManually(); })
+                }
+                if (this.items.length > 0) {
+                  Button($r('app.string.connections_close_all'), { type: ButtonType.Normal })
+                    .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                    .onClick(() => { this.closeAll(); })
+                }
+              }.width('100%')
+            }
           }
           if (this.items.length === 0) {
             ListItem() {
@@ -412,6 +420,12 @@ export struct ConnectionsPage {
     .onShown(() => this.setPageShown(true))
     .onHidden(() => this.setPageShown(false))
     .title($r('app.string.connections_title'), this.destinationTitle)
+    .menus(DESKTOP_DEVICE ? [] : [{
+      value: $r('app.string.common_refresh'),
+      symbolIcon: this.refreshIcon,
+      isEnabled: this.kernelConnected,
+      action: () => { this.refreshManually(); }
+    }])
     .hideBackButton(false)
     .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
   }
