@@ -23,6 +23,7 @@
   <a href="docs/guide/user-guide.md">使用指南</a> ·
   <a href="docs/build.md">安装与构建</a> ·
   <a href="docs/release-notes/">更新记录</a> ·
+  <a href="https://github.com/LanceC417/clashh/releases">版本下载（开发者）</a> ·
   <a href="https://github.com/LanceC417/clashh/issues">反馈建议</a>
 </p>
 
@@ -33,7 +34,7 @@
 >
 > [查看桌面适配分支、窗口截图和构建指南](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation) · [提交测试反馈](https://github.com/LanceC417/clashh/issues)
 >
-> 电脑端目前仍在独立分支验证，尚未合并 main；手机和平板使用方式不变。
+> 电脑端目前仍在独立分支验证，尚未合并 main；手机和平板使用方式不变。桌面预览下载：[v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1)。
 
 ## 关于 ClashH
 
@@ -210,7 +211,7 @@ python3 scripts/check-privacy-policy.py
 bash scripts/check-no-secrets.sh
 ```
 
-项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板源码里程碑为 `v0.3.0 (1000012)`，对应同名 Git tag；仅记录源码，不代表安装包或应用市场发布。历史标签 `v0.2.0` 对应构建 1000004，保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.0 更新说明](docs/release-notes/v0.3.0.md)。
+项目提供配置、订阅、备份及连接生命周期的自动化回归测试。当前手机/平板版本为 `v0.3.1 (1000014)`，桌面开发者预览为 `v0.2.1 (1000013)`，独立标签与 Release。GitHub 构建产物未签名，需要自行调试签名，不代表应用市场已上线。历史标签 v0.3.0、v0.2.0 保持不变。详细变更见 [版本记录](docs/release-notes/README.md) 与 [v0.3.1 更新说明](docs/release-notes/v0.3.1.md)。
 
 ## 参与项目
 

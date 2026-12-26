@@ -148,6 +148,10 @@ bash scripts/check-no-secrets.sh
 | 连接卡在“连接中” | 检查 VPN 授权是否完成、内核是否启动失败；参见架构文档与日志 |
 | `go version -m` 显示的 GOOS/标签不符合预期 | build.sh 未按上文配方执行，或使用了陈旧的产物；清理后重新构建 |
 
+## GitHub Release 安装包与签名
+
+GitHub 提供未签名 HAP（开发者调试构建）和 APP（发布构建容器）以及 SHA-256、对应内核源码。未签名 HAP 不能直接在 HarmonyOS 商用真机安装；开发者应使用自己的证书及包含目标设备 UDID 的调试 Profile 重新签名，或从对应标签源码通过 DevEco Studio 自动签名、Run 安装。不要分享私钥、证书配置、Profile 或账号令牌；不同签名的同包名应用不能直接覆盖，切换前备份。正式市场 APP 签名仅供上传与审核，不作为通用侧载文件。
+
 ## 分发与许可证
 
 - 公开源码内核为 mihomo（GPL-3.0）+ 本项目补丁；分发由公开源码构建的 HAP 时，需在同一 Release
