@@ -26,6 +26,7 @@
   <a href="docs/guide/user-guide.md">电脑使用指南</a> ·
   <a href="docs/build.md">安装与构建</a> ·
   <a href="docs/release-notes/">更新记录</a> ·
+  <a href="https://github.com/LanceC417/clashh/releases/tag/v0.2.1">预览下载（开发者）</a> ·
   <a href="https://github.com/LanceC417/clashh/issues">反馈建议</a>
 </p>
 
@@ -39,10 +40,10 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 
 | 平台 | 分支 | 当前版本 | 状态 |
 | --- | --- | --- | --- |
-| 手机 / 平板 | [main](https://github.com/LanceC417/clashh/tree/main) | v0.3.0 / Build 1000012 | 独立源码里程碑；已进行手机真机回归 |
-| 鸿蒙电脑 / 2in1 | [feat/desktop-adaptation](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation)（当前分支） | v0.2.0 / Build 1000011 | API 26 开发者预览；已实现桌面功能并通过模拟器部分验收，物理电脑待测试 |
+| 手机 / 平板 | [main](https://github.com/LanceC417/clashh/tree/main) | v0.3.1 / Build 1000014 | 主线补丁版本；开发者构建需自行签名 |
+| 鸿蒙电脑 / 2in1 | [feat/desktop-adaptation](https://github.com/LanceC417/clashh/tree/feat/desktop-adaptation)（当前分支） | v0.2.1 / Build 1000013 | API 26 开发者预览；已实现桌面功能并通过模拟器部分验收，物理电脑待测试 |
 
-本分支保留手机和平板兼容，并为 2in1 设备增加独立的电脑工作区；按设备类型选择界面。两端共享 mihomo 内核、配置仓库和网络服务基础。桌面版本不是主线 v0.3.0，也不是历史 v0.2.0 Git 标签；待社区真机验收通过后才合并主线。当前分支不提供正式发布的 PC 安装包。
+本分支保留手机和平板兼容，并为 2in1 设备增加独立的电脑工作区；按设备类型选择界面。两端共享 mihomo 内核、配置仓库和网络服务基础。桌面版本不是主线 v0.3.1，也不是历史 v0.2.0 Git 标签；待社区真机验收通过后才合并主线。[桌面预发布 v0.2.1](https://github.com/LanceC417/clashh/releases/tag/v0.2.1) 提供未签名开发者构建与源码；需自行签名，非正式市场 PC 安装包。
 
 ## 界面预览
 
@@ -150,7 +151,7 @@ ClashH 是一款独立开发和维护的 HarmonyOS 原生网络代理应用，�
 
 ## 手机与平板端
 
-HarmonyOS 6.1（API 23）及以上的 ARM64 设备，目标 SDK 26。以主线 [手机／平板使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md) 和 [v0.3.0 更新说明](docs/release-notes/v0.3.0.md) 为准。
+HarmonyOS 6.1（API 23）及以上的 ARM64 设备，目标 SDK 26。以主线 [手机／平板使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md) 和 [v0.3.1 更新说明](https://github.com/LanceC417/clashh/blob/main/docs/release-notes/v0.3.1.md) 为准。
 
 ### 更多手机界面
 

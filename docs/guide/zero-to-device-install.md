@@ -11,7 +11,7 @@ git clone --branch feat/desktop-adaptation https://github.com/LanceC417/clashh.g
 cd clashh
 ```
 
-本分支实际版本 v0.2.0 / 1000011；勿覆盖更高版本或卸载存有真实数据的同包名应用。多设备时对每个 hdc 操作显式指定 `hdc -t <serial>`，并先核对目标是 PC 测试设备。模拟器仅用于部分功能与 UI 验证。
+本分支实际版本 v0.2.1 / 1000013；勿覆盖更高版本或卸载存有真实数据的同包名应用。多设备时对每个 hdc 操作显式指定 `hdc -t <serial>`，并先核对目标是 PC 测试设备。模拟器仅用于部分功能与 UI 验证。
 
 ## 0. 快速决策
 

@@ -1,6 +1,6 @@
 # ClashH 鸿蒙电脑使用与测试指南
 
-**适用分支：`feat/desktop-adaptation`（开发者预览，v0.2.0 / Build 1000011）**。HarmonyOS 7 / API 26 ARM64 PC 或 2in1。手机/平板请阅读 [main 使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md)。目前仅源码，物理电脑验收未完成。软件不提供账号、订阅或代理服务。
+**适用分支：`feat/desktop-adaptation`（开发者预览，v0.2.1 / Build 1000013）**。HarmonyOS 7 / API 26 ARM64 PC 或 2in1。手机/平板请阅读 [main 使用指南](https://github.com/LanceC417/clashh/blob/main/docs/guide/user-guide.md)。预发布未签名开发者构建，物理电脑验收未完成。软件不提供账号、订阅或代理服务。
 
 ## 快速开始
 

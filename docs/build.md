@@ -1,6 +1,6 @@
 # 从源码构建与运行
 
-本指南适用于 `feat/desktop-adaptation` 鸿蒙电脑开发者预览（v0.2.0 / 1000011，API 26 PC / 2in1）。手机/平板主线指南见 [main](https://github.com/LanceC417/clashh/blob/main/docs/build.md)。
+本指南适用于 `feat/desktop-adaptation` 鸿蒙电脑开发者预览（v0.2.1 / 1000013，API 26 PC / 2in1）。手机/平板主线指南见 [main](https://github.com/LanceC417/clashh/blob/main/docs/build.md)。
 
 本指南介绍如何初始化锁定版本的 mihomo 内核、编译 `libflclash.so`，使用 DevEco Studio 构建并安装 ClashH。
 
@@ -130,7 +130,7 @@ go version -m /tmp/hap-libflclash.so
 4. 等待依赖同步完成，选择 `entry`，点击 **Run**；
 5. 选择 API 26 PC / 2in1 目标设备。首次同意隐私政策后，在「配置」导入测试配置并设为当前；在「概览」选择 TUN 或本地代理。TUN 需系统 VPN 授权，本地代理需要目标应用主动使用回环端口。
 
-**注意版本冲突**：本分支仍为 v0.2.0 / 1000011，共用 com.clashh.app；手机主线 v0.3.0 / 1000012，不能强行降级。独立测试环境优先，不卸载个人数据。
+**注意版本冲突**：本分支仍为 v0.2.1 / 1000013，共用 com.clashh.app；手机主线 v0.3.1 / 1000014，不能强行降级。独立测试环境优先，不卸载个人数据。
 
 签名材料只保留在本机，不要提交。提交前可运行只读检查：
 
@@ -162,6 +162,10 @@ bash scripts/check-no-secrets.sh
 | HAP 运行提示找不到 `libflclash.so` | 未先构建内核；确认产物在 `proxy_core/libs/arm64-v8a/` 且被模块引用 |
 | 连接卡在“连接中” | 检查 VPN 授权是否完成、内核是否启动失败；参见架构文档与日志 |
 | `go version -m` 显示的 GOOS/标签不符合预期 | build.sh 未按上文配方执行，或使用了陈旧的产物；清理后重新构建 |
+
+## GitHub Release 安装包与签名
+
+GitHub 提供未签名 HAP（开发者调试构建）和 APP（发布构建容器）以及 SHA-256、对应内核源码。未签名 HAP 不能直接在 HarmonyOS 商用真机安装；开发者应使用自己的证书及包含目标设备 UDID 的调试 Profile 重新签名，或从对应标签源码通过 DevEco Studio 自动签名、Run 安装。不要分享私钥、证书配置、Profile 或账号令牌；不同签名的同包名应用不能直接覆盖，切换前备份。正式市场 APP 签名仅供上传与审核，不作为通用侧载文件。
 
 ## 分发与许可证
 
