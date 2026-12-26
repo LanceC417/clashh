@@ -67,6 +67,8 @@ export struct HomeProxySection {
   @State groupCount: number = 0;
   @State mode: string = 'rule';
   @State private switching: boolean = false;
+  @State private preparingGlobal: boolean = false;
+  private pickingGlobal: boolean = false;
 
   @State private showingSnapshot: boolean = false;
   @StorageProp('ClashH.profileChangeEpoch') @Watch('clearPreview') profileEpoch: number = 0;
@@ -168,6 +170,7 @@ export struct HomeProxySection {
     if (this.vm.groups.length || !this.vm.loading) this.snapshotEpoch++;
     this.showingSnapshot = false;
     if (this.pinKey !== this.vm.profileKey) {
+      this.pickingGlobal = false;
       this.pinKey = this.vm.profileKey;
       this.pin = '';
       try {
@@ -178,7 +181,10 @@ export struct HomeProxySection {
         this.pinStore = undefined;
       }
     }
-    const plan = mainProxyPlan(this.vm.groups, this.vm.proxies, this.vm.mode, this.pin, this.vm.matchTarget);
+    if (this.vm.mode !== 'direct') this.pickingGlobal = false;
+    const plan = mainProxyPlan(this.vm.groups, this.vm.proxies, this.vm.mode, this.pin, this.vm.matchTarget,
+      this.pickingGlobal);
+    this.preparingGlobal = this.vm.mode !== 'global' && plan.groups[0]?.name === 'GLOBAL';
     this.groupCount = plan.groups.length;
     const root = plan.routes.get(plan.main);
     const exit = this.vm.mode === 'direct' ? 'DIRECT' : (root?.exit ?? '');
@@ -209,23 +215,36 @@ export struct HomeProxySection {
   }
 
   private async selectProxy(groupName: string, proxyName: string): Promise<void> {
+    if (this.switching) return;
+    const preparing = this.preparingGlobal && groupName === 'GLOBAL';
+    if (preparing) this.switching = true;
     try {
       const profile = this.vm.profileKey;
       const before = this.vm.groups.find((g) => g.name === groupName)?.now;
       await this.vm.selectProxy(groupName, proxyName);
       const after = this.vm.groups.find((g) => g.name === groupName)?.now;
-      if (this.active && profile === this.vm.profileKey && before !== after && after === proxyName) {
+      if (profile !== this.vm.profileKey) return;
+      if (!preparing && this.active && before !== after && after === proxyName) {
         this.onSelected();
       }
-      this.toast(I18n.t('proxy_selected', proxyName));
+      this.toast(I18n.t(preparing ? 'global_choice_saved' : 'proxy_selected', proxyName));
     } catch (error) {
       this.toast(I18n.t('proxy_switch_failed', (error as Error).message));
+    } finally {
+      if (preparing) this.switching = false;
     }
   }
 
   /** 失败必须提示并保留原模式；成功由内核确认后再通知首页刷新真实出口。 */
   private async setMode(mode: string): Promise<void> {
     if (this.switching || mode === this.mode) return;
+    if (mode === 'global' && this.vm.needsGlobalChoice()) {
+      this.pickingGlobal = true;
+      if (!this.vm.expanded.has('GLOBAL')) this.vm.toggleGroup('GLOBAL');
+      else this.syncViewState();
+      this.toast(I18n.t('global_choice_hint'));
+      return;
+    }
     this.switching = true;
     try {
       await this.vm.setMode(mode);
@@ -284,6 +303,7 @@ export struct HomeProxySection {
    * 全局模式下突出出口节点；直连模式下流量不经过代理。
    */
   modeHint(): Resource {
+    if (this.preparingGlobal && !this.showingSnapshot) return $r('app.string.global_choice_hint');
     if (this.mode === 'global') {
       return $r('app.string.home_mode_hint_global');
     }

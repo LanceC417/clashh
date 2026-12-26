@@ -158,9 +158,11 @@ interface ConnectionInfo {
 interface ConnectionsResponse {
   downloadTotal: number;
   uploadTotal: number;
-  connections: ConnectionInfo[];
+  connections: ConnectionInfo[]; // 客户端归一化后的列表
 }
 ```
+
+内核原始响应中的 `connections` 类型为 `ConnectionInfo[] | null`。显式的 `null` 在解析后变为 `[]`，不影响 `uploadTotal` 和 `downloadTotal`。缺少该字段的对象不能当作空列表。
 
 ## 4. 流量、日志、内存
 

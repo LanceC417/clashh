@@ -116,7 +116,7 @@ export struct ConnectionsPage {
       this.errorAt = '';
       this.nextRetryAt = 0;
     } catch (error) {
-      // 真实连接失败必须展示出来（带时间与重试），但保留上次列表与计数。
+      // 真实连接失败必须展示出来（带时间，列表上方可刷新），但保留上次列表与计数。
       this.lastError = I18n.t('connections_refresh_failed', (error as Error).message);
       this.errorAt = this.clockTime();
       this.store.failLoad(this.lastError);
@@ -362,6 +362,28 @@ export struct ConnectionsPage {
               }.width('100%')
             }
           }
+          ListItem() {
+            Row() {
+              if (this.items.length > 0) {
+                Text(this.stale ? I18n.t('connections_active_header_stale', this.items.length) : I18n.t('connections_active_header', this.items.length))
+                  .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
+              } else {
+                Blank()
+              }
+              Button($r('app.string.common_refresh'), { type: ButtonType.Normal })
+                .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                .enabled(this.kernelConnected)
+                .onClick(() => {
+                  this.nextRetryAt = 0;
+                  this.refresh();
+                })
+              if (this.items.length > 0) {
+                Button($r('app.string.connections_close_all'), { type: ButtonType.Normal })
+                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
+                  .onClick(() => { this.closeAll(); })
+              }
+            }.width('100%')
+          }
           if (this.items.length === 0) {
             ListItem() {
               Column({ space: 6 }) {
@@ -372,21 +394,6 @@ export struct ConnectionsPage {
               }.width('100%').padding({ top: 24, bottom: 24 })
             }
           } else {
-            ListItem() {
-              Row() {
-                Text(this.stale ? I18n.t('connections_active_header_stale', this.items.length) : I18n.t('connections_active_header', this.items.length))
-                  .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_secondary')).layoutWeight(1)
-                Button($r('app.string.common_refresh'), { type: ButtonType.Normal })
-                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
-                  .onClick(() => {
-                    this.nextRetryAt = 0;
-                    this.refresh();
-                  })
-                Button($r('app.string.connections_close_all'), { type: ButtonType.Normal })
-                  .buttonStyle(ButtonStyleMode.TEXTUAL).height(40)
-                  .onClick(() => { this.closeAll(); })
-              }.width('100%')
-            }
             ForEach(this.items, (item: ConnectionInfo) => {
               ListItem() {
                 this.ConnectionRow(item)
@@ -465,13 +472,6 @@ export struct ConnectionsPage {
       Text($r('app.string.connections_recent_failure', this.errorAt)).fontSize(11).fontColor($r('app.color.error')).width('100%')
       Text(this.lastError)
         .fontSize(12).fontColor($r('sys.color.font_primary')).width('100%')
-      Button($r('app.string.config_retry'))
-        .height(30).fontSize(12).type(ButtonType.Capsule)
-        .alignSelf(ItemAlign.Start)
-        .onClick(() => {
-          this.nextRetryAt = 0;
-          this.refresh();
-        })
     }
     .padding(12).width('100%').alignItems(HorizontalAlign.Start)
     .backgroundColor($r('sys.color.comp_background_primary')).borderRadius(10)
