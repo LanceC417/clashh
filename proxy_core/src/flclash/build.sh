@@ -85,11 +85,12 @@ SingTunDir="$("$GO_OHOS" list -m -f '{{.Dir}}' github.com/metacubex/sing-tun)"
 MihomoDir="$("$GO_OHOS" list -m -f '{{.Dir}}' github.com/metacubex/mihomo)"
 python3 "$SCRIPT_DIR/prepare_ohos_tun_overlay.py" "$GVisorDir" "$SingTunDir" "$OVERLAY_DIR" "$MihomoDir"
 
-# -tags "ohos with_gvisor" 与发行版预编译内核一致；-gcflags 亦保持一致以便对照回溯。
+# 发行构建启用编译优化、内联与符号裁剪（-trimpath -s -w），避免 -gcflags="all=-N -l"
+# 导致 gVisor/TLS/路由路径的额外堆分配、GC 压力与 100MB+ 产物膨胀。
 "$GO_OHOS" build -overlay "$OVERLAY_DIR/overlay.json" -buildmode c-shared \
   -tags "ohos with_gvisor" \
-  -gcflags "all=-N -l" \
-  -ldflags "-X main.Version=$CORE_VERSION" \
+  -trimpath \
+  -ldflags "-s -w -X main.Version=$CORE_VERSION" \
   -o "$OUTPUT" .
 
 echo "==> 完成: proxy_core/libs/$OUTDIR/libflclash.so"

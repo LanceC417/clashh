@@ -115,19 +115,13 @@ func getCurrentConfig() *config.Config {
 }
 
 // runtimeSafeConfig：生成传给 executor 的副本。
-// 内核运行中时沿用当前 Inbound（端口/TUN/Tuic/auth），使 executor 内部的
-// updateListeners/updateTun 成为 no-op；代理、规则、DNS 等仍按新配置更新。
-// 未运行时清空 Inbound 与自定义 Listeners，避免 applyConfig 抢建 TUN/端口。
+// 始终清空 Inbound 与自定义 Listeners，避免 executor 在 runLock 外抢建/误关监听端口；
+// 代理监听器统一由 runLock 保护的 updateListenersLocked/closeProxyListenersLocked 管理。
 func runtimeSafeConfig(cfg *config.Config) *config.Config {
 	effective := *cfg
 	general := *cfg.General
-	if coreIsRunning() {
-		general.Inbound = executor.GetGeneral().Inbound
-		effective.Listeners = cfg.Listeners
-	} else {
-		general.Inbound = config.Inbound{}
-		effective.Listeners = nil
-	}
+	general.Inbound = config.Inbound{}
+	effective.Listeners = nil
 	effective.General = &general
 	return &effective
 }
@@ -170,20 +164,20 @@ func applyConfigLocked(rawConfig *config.RawConfig, selected map[string]string, 
 	currentConfig = cfg
 	configLock.Unlock()
 
-	executor.ApplyConfig(runtimeSafeConfig(cfg), true) // Apply the optional legacy cache first.
+	executor.ApplyConfig(runtimeSafeConfig(cfg), false) // Apply the optional legacy cache first without touching listeners.
 	// Re-apply after the legacy cache so a stale or cross-profile cached
 	// GLOBAL value cannot override the validated manual/inherited route.
 	lastAppliedSelections = applyExplicitSelections(cfg.Proxies, prepared)
 	lastAppliedRaw = rawConfig
 
-	// 运行中：executor 只更新代理/规则/DNS，代理监听器按新配置重建一次（不碰 TUN）。
+	// 在 runLock 下统一对账代理监听器（不碰 TUN），避免与 StartListener/StopListener 交叉。
+	runLock.Lock()
 	if coreIsRunning() {
-		runLock.Lock()
-		if coreIsRunning() {
-			updateListenersLocked(false)
-		}
-		runLock.Unlock()
+		updateListenersLocked(false)
+	} else {
+		closeProxyListenersLocked()
 	}
+	runLock.Unlock()
 	return nil
 }
 

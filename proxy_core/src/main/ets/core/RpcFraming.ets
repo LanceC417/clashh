@@ -89,9 +89,10 @@ export class RpcFrameDecoder {
     return this.length;
   }
 
-  /** 丢弃全部未分帧数据；连接关闭、重连、超限报错后必须调用。 */
+  /** 丢弃全部未分帧数据并释放大缓冲；连接关闭、重连、超限报错后必须调用。 */
   reset(): void {
     this.length = 0;
+    this.buffer = new Uint8Array(0);
   }
 
   /**
@@ -134,6 +135,9 @@ export class RpcFrameDecoder {
       }
       this.length = pending;
     }
+    if (this.length === 0 && this.buffer.length > 65536) {
+      this.buffer = new Uint8Array(0);
+    }
     return { frames: frames, remainingBytes: pending };
   }
 
@@ -159,9 +163,10 @@ export class RpcFrameDecoder {
     this.length = total;
   }
 
-  /** 记录错误现场后重置缓冲并抛出；调用方必须断开连接。 */
+  /** 记录错误现场后重置并释放缓冲，随后抛出；调用方必须断开连接。 */
   private fail(code: RpcFrameErrorCode, bufferedBytes: number): RpcFrameError {
     this.length = 0;
+    this.buffer = new Uint8Array(0);
     const limit: number = code === RpcFrameErrorCode.BufferOverflow ? RPC_MAX_BUFFER_BYTES : RPC_MAX_FRAME_BYTES;
     const label: string = I18n.t(code === RpcFrameErrorCode.BufferOverflow ? 'rpc_buffer_label' : 'rpc_frame_label');
     return new RpcFrameError(code, I18n.t('rpc_limit_exceeded', label, limit), bufferedBytes);
@@ -179,9 +184,31 @@ export function encodeFrame(payload: Object): ArrayBuffer {
   return encoded.buffer;
 }
 
-/** 把 JS 字符串编码成 UTF-8 字节（孤立代理项写成 U+FFFD，与 WHATWG 行为一致）。 */
+/** 把 JS 字符串编码成精确长度的 UTF-8 字节（两遍扫描，零装箱 number[] 堆开销）。 */
 function encodeUtf8(text: string): Uint8Array {
-  const bytes: number[] = [];
+  let byteLength: number = 0;
+  for (let i = 0; i < text.length; i++) {
+    let code: number = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next: number = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        byteLength += 4;
+        i++;
+      } else {
+        byteLength += 3;
+      }
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      byteLength += 3;
+    } else if (code < 0x80) {
+      byteLength += 1;
+    } else if (code < 0x800) {
+      byteLength += 2;
+    } else {
+      byteLength += 3;
+    }
+  }
+  const out: Uint8Array = new Uint8Array(byteLength);
+  let pos: number = 0;
   for (let i = 0; i < text.length; i++) {
     let code: number = text.charCodeAt(i);
     if (code >= 0xD800 && code <= 0xDBFF) {
@@ -196,19 +223,20 @@ function encodeUtf8(text: string): Uint8Array {
       code = 0xFFFD;
     }
     if (code < 0x80) {
-      bytes.push(code);
+      out[pos++] = code;
     } else if (code < 0x800) {
-      bytes.push(0xC0 | (code >> 6), 0x80 | (code & 0x3F));
+      out[pos++] = 0xC0 | (code >> 6);
+      out[pos++] = 0x80 | (code & 0x3F);
     } else if (code < 0x10000) {
-      bytes.push(0xE0 | (code >> 12), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F));
+      out[pos++] = 0xE0 | (code >> 12);
+      out[pos++] = 0x80 | ((code >> 6) & 0x3F);
+      out[pos++] = 0x80 | (code & 0x3F);
     } else {
-      bytes.push(0xF0 | (code >> 18), 0x80 | ((code >> 12) & 0x3F),
-        0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F));
+      out[pos++] = 0xF0 | (code >> 18);
+      out[pos++] = 0x80 | ((code >> 12) & 0x3F);
+      out[pos++] = 0x80 | ((code >> 6) & 0x3F);
+      out[pos++] = 0x80 | (code & 0x3F);
     }
-  }
-  const out: Uint8Array = new Uint8Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) {
-    out[i] = bytes[i];
   }
   return out;
 }
@@ -219,11 +247,7 @@ function decodeUtf8(bytes: Uint8Array): string {
   let units: number[] = [];
   const flush = (): void => {
     if (units.length > 0) {
-      let text: string = '';
-      for (let i = 0; i < units.length; i++) {
-        text += String.fromCharCode(units[i]);
-      }
-      chunks.push(text);
+      chunks.push(String.fromCharCode(...units));
       units = [];
     }
   };

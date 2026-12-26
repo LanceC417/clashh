@@ -21,7 +21,7 @@ import { acquireConnectionLease, tryAcquireProfileLease, releaseProfileLease, ha
 const TAG = 'VpnControlService';
 const VPN_CONSENT_DEADLINE_MS = 30000;
 const VPN_FAILURE_CLEANUP_MS = 3000;
-const CORE_CONNECT_RETRY = 8;
+const CORE_CONNECT_RETRY = 40;
 const CORE_CONNECT_DELAY_MS = 150;
 /**
  * 断开后保留内核扩展进程的时长。
@@ -72,6 +72,14 @@ export class VpnControlService {
     return connectGate.isConnecting();
   }
 
+  static isReleasing(): boolean {
+    return connectGate.isReleasing();
+  }
+
+  static cancelPendingRelease(): void {
+    cancelCoreRelease();
+  }
+
   static observationToken(): number {
     return connectGate.observationToken();
   }
@@ -109,6 +117,7 @@ export class VpnControlService {
       throw new Error(I18n.t('vpn_busy'));
     }
     let operationToken: number = 0;
+    let runtimeTouched: boolean = false;
     // 连接耗时拆解：每一步都打一条 [timing]，真机 hilog 里能直接看出瓶颈。
     const t0 = Date.now();
     const lap = (label: string): void => {
@@ -142,6 +151,7 @@ export class VpnControlService {
           return;
         }
       }
+      runtimeTouched = true;
       if (fromCard) await backgroundKeeper.start(context, true);
       await session.write({ desired: true, profileId: store.current });
       lap('session');
@@ -159,15 +169,23 @@ export class VpnControlService {
             (startError as Error)?.message || I18n.t('config_unknown_error'));
         }
         if (!extensionTimely) {
-          // 截止时间只约束「等待」本身：用户晚一点授权时，系统仍可能把扩展拉起来。
-          // 再观察一个宽限期，网卡已建立就继续完成连接；不能在这里放弃并把合法
-          // 启动的扩展当成失败清掉（那才是超时清理误杀正常连接）。
-          const lateActive: boolean = await waitForNetworkEvidence(
-            () => isOwnVpnActive(), VPN_LATE_CONSENT_GRACE_MS, 200);
-          if (!lateActive) {
+          // 截止时间只约束「等待」本身：此时尚未调用 StartClash，TUN 网卡不可能存在，
+          // 宽限期内应探测控制 Socket 是否已就绪，而非查询网卡。
+          const lateReady: boolean = await waitForNetworkEvidence(async (): Promise<boolean | null> => {
+            if (client.getState() === ClashClientState.Connected) {
+              return true;
+            }
+            try {
+              await client.connect(context);
+              return true;
+            } catch (_) {
+              return null;
+            }
+          }, VPN_LATE_CONSENT_GRACE_MS, 200);
+          if (!lateReady) {
             throw new Error(I18n.t('vpn_consent_timeout'));
           }
-          hilog.warn(0x0000, TAG, '授权结果晚于截止时间，但 VPN 网卡已建立，继续完成连接');
+          hilog.warn(0x0000, TAG, '授权结果晚于截止时间，但 VPN 控制通道已就绪，继续完成连接');
         }
         lap('extStart');
         await VpnControlService.connectCore(client, context);
@@ -191,10 +209,18 @@ export class VpnControlService {
       await VpnControlService.settleNetwork(true, '连接');
       lap('settled');
     } catch (error) {
-      // 未取得配置租约时没有改运行时、连接意图或网络；不清理另一正在操作的内核。
-      if (operationToken === 0) throw error as Error;
+      // 未取得配置租约或尚未触碰运行时状态时，不清理另一正在操作的内核。
+      if (operationToken === 0 || !runtimeTouched) throw error as Error;
       lap('failed');
-      // 系统 API 可能以空值拒绝。清理失败不能覆盖原始错误或跳过连接意图回滚。
+      // 先撤销连接意图再停止扩展，避免 onDestroy 的 pushVpnGoneToForms 误报为“被系统断开”。
+      if (!automatic) {
+        try {
+          await new VpnSessionStore(context).write({ desired: false, profileId: '' });
+        } catch (sessionError) {
+          hilog.warn(0x0000, TAG, '回滚连接意图失败: %{public}s', (sessionError as Error)?.message || I18n.t('config_unknown_error'));
+        }
+      }
+      // 系统 API 可能以空值拒绝。清理失败不能覆盖原始错误。
       try {
         await runVpnStepBeforeDeadline(() => client.disconnect(), VPN_FAILURE_CLEANUP_MS);
       } catch (disconnectError) {
@@ -217,14 +243,6 @@ export class VpnControlService {
       resetWarmUp();
       // 失败的 StartClash 可能已短暂创建系统网卡；等销毁对齐再让首页结束 loading。
       await VpnControlService.settleNetwork(false, '连接失败清理');
-      if (!automatic) {
-        // 手动连接失败时撤销连接意图，避免回到前台后反复自动重连。
-        try {
-          await new VpnSessionStore(context).write({ desired: false, profileId: '' });
-        } catch (sessionError) {
-          hilog.warn(0x0000, TAG, '回滚连接意图失败: %{public}s', (sessionError as Error)?.message || I18n.t('config_unknown_error'));
-        }
-      }
       // ArkTS 的 throw 只接受 Error 类型，catch 到的值需显式收窄。
       const failure: Error = error as Error;
       throw failure;
@@ -330,9 +348,8 @@ export class VpnControlService {
       await VpnControlService.stopStep(backgroundKeeper.stop(context),
         STOP_STEP_TIMEOUT_MS, I18n.t('vpn_step_stop_keeper'), warnings);
       stopLap('keeper');
-      // 断开后系统网卡可能还要几十毫秒才消失；等它消失再回刷，避免卡片/首页
-      // 在「已断开」之后又闪回一次「已连接」。
-      let confirmed = await VpnControlService.settleNetwork(false, '断开');
+      // 未发成功 StopClash 时无需空等 3 秒网卡对齐，直接进入强制清理路径。
+      let confirmed = stopOk ? await VpnControlService.settleNetwork(false, '断开') : false;
       stopLap('settled');
       let forced = false;
       if (stopFailed || !confirmed) {

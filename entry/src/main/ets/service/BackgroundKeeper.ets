@@ -56,6 +56,7 @@ class BackgroundKeeper {
 
   private active: boolean = false;
   private pending: boolean = false;
+  private generation: number = 0;
   private cancelRegistered: boolean = false;
   private cancelObserver?: CancelObserver;
   private cancelCallback?: (info: backgroundTaskManager.ContinuousTaskCancelInfo) => void;
@@ -81,6 +82,7 @@ class BackgroundKeeper {
     if (this.active || this.pending) {
       return;
     }
+    const gen: number = ++this.generation;
     this.pending = true;
     try {
       const agent: WantAgent = await wantAgent.getWantAgent({
@@ -92,13 +94,31 @@ class BackgroundKeeper {
         requestCode: 0,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
       });
+      if (gen !== this.generation) {
+        return;
+      }
       this.specialScenario = await this.trySpecialScenario(context, agent);
+      if (gen !== this.generation) {
+        await this.rollbackBackgroundRunning(context);
+        return;
+      }
       if (!this.specialScenario) {
         const result = await backgroundTaskManager.startBackgroundRunning(context, BACKGROUND_MODES, agent);
+        if (gen !== this.generation) {
+          await this.rollbackBackgroundRunning(context);
+          return;
+        }
         this.notificationId = result.notificationId;
         // 把系统那条「正在运行数据传输任务，删除通知后任务将停止」换成自己的文案。
         // 失败（常见 202 系统 API 权限校验失败）就保留系统默认通知，绝不影响保活。
         await this.tryCustomNotice();
+        if (gen !== this.generation) {
+          await this.rollbackBackgroundRunning(context);
+          return;
+        }
+      } else {
+        this.notificationId = -1;
+        this.customNotice = false;
       }
       this.active = true;
       this.startNoticeTimer();
@@ -109,13 +129,33 @@ class BackgroundKeeper {
       // 申请失败不应阻断连接流程，但后台运行可能不稳定。
       console.error(TAG, `长时任务启动失败 code=${err.code} msg=${err.message}`);
     } finally {
-      this.pending = false;
+      if (gen === this.generation) {
+        this.pending = false;
+      }
+    }
+  }
+
+  private async rollbackBackgroundRunning(context: common.Context): Promise<void> {
+    this.active = false;
+    this.specialScenario = false;
+    this.notificationId = -1;
+    this.customNotice = false;
+    this.stopNoticeTimer();
+    try {
+      await backgroundTaskManager.stopBackgroundRunning(context);
+    } catch (error) {
+      const err = error as BusinessError;
+      console.warn(TAG, `回滚长时任务失败 code=${err.code} msg=${err.message}`);
     }
   }
 
   /** VPN 断开时调用。 */
   async stop(context: common.Context): Promise<void> {
-    if (!this.active) {
+    const wasActiveOrPending: boolean = this.active || this.pending;
+    ++this.generation;
+    this.pending = false;
+    this.stopNoticeTimer();
+    if (!wasActiveOrPending) {
       return;
     }
     try {
@@ -147,6 +187,11 @@ class BackgroundKeeper {
 
   /** 应用退出时注销，避免回调挂在已销毁的 Ability 上。 */
   dispose(): void {
+    ++this.generation;
+    this.pending = false;
+    this.active = false;
+    this.notificationId = -1;
+    this.customNotice = false;
     this.stopNoticeTimer();
     if (this.cancelRegistered && this.cancelCallback !== undefined) {
       try {
@@ -326,8 +371,12 @@ class BackgroundKeeper {
       return;
     }
     this.cancelCallback = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+      ++this.generation;
       this.active = false;
+      this.pending = false;
       this.specialScenario = false;
+      this.notificationId = -1;
+      this.customNotice = false;
       this.stopNoticeTimer();
       if (this.cancelObserver !== undefined) {
         // API 26 之前没有详细原因，-1 表示未提供。

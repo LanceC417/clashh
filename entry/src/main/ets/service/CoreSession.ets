@@ -59,16 +59,21 @@ export async function isProfileLoaded(client: ClashClient, profileUid: string): 
   }
 }
 
-async function connectCore(client: ClashClient, context: common.UIAbilityContext): Promise<void> {
+async function connectCore(client: ClashClient, context: common.UIAbilityContext, deadline: number): Promise<void> {
   let lastMessage = I18n.t('core_service_not_ready');
-  for (let attempt = 0; attempt < 40; attempt++) {
+  for (let attempt = 0; attempt < 40 && Date.now() < deadline; attempt++) {
     try {
       await client.connect(context);
       return;
     } catch (error) {
       lastMessage = (error as Error).message;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
       // 扩展进程冷启动通常 200~400ms：前几次间隔短一点，早连上就少等一截。
-      await new Promise<void>((resolve: () => void) => setTimeout(resolve, attempt < 8 ? 50 : 150));
+      const waitMs = Math.min(attempt < 8 ? 50 : 150, remaining);
+      await new Promise<void>((resolve: () => void) => setTimeout(resolve, waitMs));
     }
   }
   throw new Error(lastMessage);
@@ -77,8 +82,10 @@ async function connectCore(client: ClashClient, context: common.UIAbilityContext
 // 首页预热与代理页刷新共用启动请求。系统许可可持续等待，但 UI 等待必须有上界。
 const PREVIEW_START_TIMEOUT_MS = 10000;
 let previewStart: Promise<void> | null = null;
+let previewEpoch: number = 0;
 
-async function startPreview(client: ClashClient, context: common.UIAbilityContext): Promise<void> {
+async function startPreview(client: ClashClient, context: common.UIAbilityContext,
+  deadline: number, epoch: number): Promise<void> {
   try {
     const want: Want = {
       bundleName: context.applicationInfo.name,
@@ -86,11 +93,16 @@ async function startPreview(client: ClashClient, context: common.UIAbilityContex
       parameters: { requestId: Date.now(), previewOnly: true }
     };
     await vpnExtension.startVpnExtensionAbility(want);
-    await connectCore(client, context);
+    if (epoch !== previewEpoch || Date.now() >= deadline) {
+      throw new Error(I18n.t('core_preview_timeout'));
+    }
+    await connectCore(client, context, deadline);
   } catch (error) {
     throw error as Error;
   } finally {
-    previewStart = null;
+    if (epoch === previewEpoch) {
+      previewStart = null;
+    }
   }
 }
 
@@ -98,14 +110,25 @@ async function ensurePreviewConnected(client: ClashClient, context: common.UIAbi
   if (client.getState() === ClashClientState.Connected) {
     return;
   }
-  const pending = previewStart ?? startPreview(client, context);
-  previewStart = pending;
+  let epoch = previewEpoch;
+  let pending = previewStart;
+  if (pending === null) {
+    epoch = ++previewEpoch;
+    pending = startPreview(client, context, Date.now() + PREVIEW_START_TIMEOUT_MS, epoch);
+    previewStart = pending;
+  }
   let timer = -1;
   try {
     await Promise.race([
       pending,
       new Promise<void>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(I18n.t('core_preview_timeout'))), PREVIEW_START_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          if (epoch === previewEpoch) {
+            ++previewEpoch;
+            previewStart = null;
+          }
+          reject(new Error(I18n.t('core_preview_timeout')));
+        }, PREVIEW_START_TIMEOUT_MS);
       })
     ]);
   } finally {

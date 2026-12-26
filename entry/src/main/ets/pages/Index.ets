@@ -29,7 +29,7 @@ PersistentStorage.persistProp('ClashH.autoCheckExitIp', false);
 @Entry
 @Component
 struct Index {
-  @State currentIndex: number = 0;
+  @State @Watch('syncToolsTabActive') currentIndex: number = 0;
   @State private configDestinationVisible: boolean = false;
   @State private toolDestinationVisible: boolean = false;
   @State private dockSafeAreaExtension: number = 0;
@@ -42,6 +42,7 @@ struct Index {
   private dockMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
 
   aboutToAppear(): void {
+    AppStorage.setOrCreate<boolean>('ClashH.toolsTabActive', this.currentIndex === TAB_TOOLS);
     try {
       const materials = hdsMaterial.getSystemMaterialTypes();
       if (materials.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
@@ -52,6 +53,10 @@ struct Index {
     } catch (_) {
       // 未知能力交给系统自适应，不用自绘磨砂兜底。
     }
+  }
+
+  private syncToolsTabActive(): void {
+    AppStorage.setOrCreate<boolean>('ClashH.toolsTabActive', this.currentIndex === TAB_TOOLS);
   }
 
   private dockClearance(): number {

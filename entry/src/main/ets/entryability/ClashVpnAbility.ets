@@ -85,6 +85,11 @@ interface ConnectionsCounter {
   downloadTotal?: number;
 }
 
+interface TotalTrafficCounter {
+  up?: number;
+  down?: number;
+}
+
 interface TrafficAccountingSample {
   connections: string;
   monthly: MonthlyTrafficSnapshot;
@@ -331,6 +336,8 @@ class ClashVpnServiceImpl extends ClashVpnService {
   private trafficSessionAnchor: SessionAnchor | null = null;
   private optionState: OptionState = {};
   private loadedProfileId: string = '';
+  private logObserverClientId: number = -1;
+  private lifecycleEpoch: number = 0;
   private monthlyTraffic: MonthlyTrafficRecorder;
   private monthlyTimer: number = -1;
   private lastMonthlyObservation: number = 0;
@@ -382,6 +389,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     for (const resource of resources) {
       const sourcePath = `${this.context.resourceDir}/${resource.fileName}`;
       const targetPath = `${this.context.filesDir}/${resource.fileName}`;
+      const tempPath = `${targetPath}.tmp`;
       try {
         const sourceStat = await fileIo.stat(sourcePath);
         let needsCopy = true;
@@ -392,11 +400,21 @@ class ClashVpnServiceImpl extends ClashVpnService {
           needsCopy = true;
         }
         if (needsCopy) {
-          await fileIo.copyFile(sourcePath, targetPath);
+          await fileIo.copyFile(sourcePath, tempPath);
+          await fileIo.rename(tempPath, targetPath);
         }
       } catch (error) {
+        try { await fileIo.unlink(tempPath); } catch (_) {}
         throw new Error(I18n.t('core_geo_init_failed', resource.fileName, (error as Error).message));
       }
+    }
+  }
+
+  override releaseClient(clientId: number): void {
+    super.releaseClient(clientId);
+    if (clientId === this.logObserverClientId) {
+      this.logObserverClientId = -1;
+      stopLog();
     }
   }
 
@@ -405,9 +423,15 @@ class ClashVpnServiceImpl extends ClashVpnService {
     const lap = (label: string): void => {
       console.info(TAG, '[timing] nativeStop.' + label + ' +' + String(Date.now() - t0) + 'ms');
     };
+    ++this.lifecycleEpoch;
+    this.logObserverClientId = -1;
     stopLog();
     lap('log');
     pauseSocketProtection(false);
+    if (this.monthlyTimer >= 0) {
+      clearInterval(this.monthlyTimer);
+      this.monthlyTimer = -1;
+    }
     if (this.running) {
       this.captureMonthlyTraffic();
       stopTun();
@@ -415,10 +439,6 @@ class ClashVpnServiceImpl extends ClashVpnService {
       stopListener();
       lap('listener');
       this.captureMonthlyTraffic();
-      if (this.monthlyTimer >= 0) {
-        clearInterval(this.monthlyTimer);
-        this.monthlyTimer = -1;
-      }
       this.running = false;
       this.startedAt = 0;
       this.trafficSessionAnchor = null;
@@ -429,6 +449,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     await this.clearProtectionIfVpnGone();
     lap('protection');
     await this.monthlyTraffic.flush();
+    this.monthlyTraffic.dispose();
     lap('traffic');
   }
 
@@ -443,10 +464,16 @@ class ClashVpnServiceImpl extends ClashVpnService {
 
   private readNativeConnectionCounters(): TrafficCounters | null {
     try {
-      return this.readConnectionCounters(getConnections());
+      const payload = JSON.parse(getTotalTraffic()) as TotalTrafficCounter;
+      const up = payload.up ?? -1;
+      const down = payload.down ?? -1;
+      if (Number.isSafeInteger(up) && up >= 0 && Number.isSafeInteger(down) && down >= 0) {
+        return { up, down };
+      }
     } catch (_) {
-      return null;
+      // An invalid native payload cannot establish a counter baseline.
     }
+    return null;
   }
 
   private readConnectionCounters(raw: string): TrafficCounters | null {
@@ -480,7 +507,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     const gone = await waitForNetworkEvidence(async (): Promise<boolean | null> => {
       const active = await isOwnVpnActive();
       return active === null ? null : !active;
-    }, 350, 100);
+    }, 2500, 100);
     if (gone) {
       pauseSocketProtection(true);
     }
@@ -582,6 +609,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
         this.observeLogs(client);
         return '{"status":"ok"}';
       case RpcMethod.StopLogObserver:
+        this.logObserverClientId = -1;
         stopLog();
         return '{"status":"ok"}';
       case RpcMethod.VpnOptions:
@@ -616,7 +644,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
           stateApplied = true;
           if (shouldReload) {
             await this.loadProfile(this.loadedProfileId, inheritedGlobalExit);
-          } else if (this.coreInitialized && options.dns !== undefined) {
+          } else if (!skipReload && this.coreInitialized && options.dns !== undefined) {
             await updateDns(options.dns);
           }
           return '{"status":"ok"}';
@@ -639,6 +667,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
           throw new Error(I18n.t('rpc_dns_must_be_string'));
         }
         await updateDns(dnsOverride);
+        this.optionState = {
+          mode: this.optionState.mode,
+          mixedPort: this.optionState.mixedPort,
+          dns: dnsOverride,
+          domesticDirect: this.optionState.domesticDirect
+        };
         return '{"status":"ok"}';
       case RpcMethod.GetVersion:
         return JSON.stringify({
@@ -736,6 +770,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
       throw new Error(I18n.t('vpn_tun_create_failed'));
     }
     try {
+      const startEpoch: number = this.lifecycleEpoch;
       // The OS binds this extension's outgoing traffic outside its own VPN.
       // Fail closed before any listener/TUN start if that guarantee is absent.
       try {
@@ -744,9 +779,11 @@ class ClashVpnServiceImpl extends ClashVpnService {
         if ((error as Error).message === I18n.t('vpn_process_protect_timeout')) throw error as Error;
         throw new Error(I18n.t('vpn_process_protect_failed'));
       }
+      if (startEpoch !== this.lifecycleEpoch) throw new Error(I18n.t('vpn_tun_idle'));
       lap('protected');
       // Capture the starting core counters before either listener or TUN can handle a packet.
       await this.monthlyTraffic.load();
+      if (startEpoch !== this.lifecycleEpoch) throw new Error(I18n.t('vpn_tun_idle'));
       const startingCounters = this.readNativeConnectionCounters();
       this.monthlyTraffic.begin(this.monthlyAppliedProfileId, startingCounters, Date.now());
       lap('counters');
@@ -762,6 +799,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
         throw new Error(I18n.t('vpn_tun_attach_failed'));
       }
       await this.waitForNativeTunnel();
+      if (startEpoch !== this.lifecycleEpoch) throw new Error(I18n.t('vpn_tun_idle'));
       lap('tunReady');
       this.running = true;
       this.startedAt = Date.now();
@@ -1006,8 +1044,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
       this.monthlySwitchingProfile = true;
     }
     try {
-      const result = await this.applyLoadedConfig(encodedRequest, profileId, appliedMode, lap, changingProfile, rawConfig['rules']);
-      this.profileCacheKey = profileKey;
+      const result = await this.applyLoadedConfig(encodedRequest, profileId, profileKey, appliedMode, lap, changingProfile, rawConfig['rules']);
       return result;
     } finally {
       this.monthlySwitchingProfile = false;
@@ -1017,7 +1054,7 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
   }
 
-  private async applyLoadedConfig(encodedRequest: string, profileId: string, appliedMode: string,
+  private async applyLoadedConfig(encodedRequest: string, profileId: string, profileKey: string, appliedMode: string,
     lap: (label: string) => void, changingProfile: boolean, rules: Object | undefined): Promise<string> {
     const result: string = await updateConfig(encodedRequest);
     lap('nativeUpdate');
@@ -1042,9 +1079,6 @@ class ClashVpnServiceImpl extends ClashVpnService {
       this.monthlyTraffic.begin(profileId, baseline, at);
       this.monthlySwitchingProfile = false;
     }
-    if (this.optionState.dns !== undefined) {
-      await updateDns(this.optionState.dns);
-    }
     this.matchTarget = '';
     if (Array.isArray(rules)) {
       for (const rule of rules as string[]) {
@@ -1056,8 +1090,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
     }
     this.currentMode = appliedMode;
     this.loadedProfileId = profileId;
+    this.profileCacheKey = profileKey;
     // 记下这份配置是按哪组运行参数生成的，连接时用它判断能不能跳过重载。
     this.loadedOptionsSig = optionsSignature(this.optionState);
+    if (this.optionState.dns !== undefined) {
+      await updateDns(this.optionState.dns);
+    }
     return '{"status":"ok"}';
   }
 
@@ -1124,6 +1162,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private async testDelay(proxyName: string): Promise<string> {
+    if (!this.running) {
+      const active = await isOwnVpnActive();
+      if (active === false) {
+        pauseSocketProtection(true);
+      }
+    }
     const raw = await asyncTestDelay(JSON.stringify({
       'proxy-name': proxyName,
       timeout: 5000,
@@ -1162,7 +1206,12 @@ class ClashVpnServiceImpl extends ClashVpnService {
   }
 
   private observeLogs(client: socket.LocalSocketConnection): void {
+    const ownerId: number = client.clientId;
+    this.logObserverClientId = ownerId;
     startLog((_message: string, value: string) => {
+      if (this.logObserverClientId !== ownerId) {
+        return;
+      }
       this.sendClient(client, {
         key: 0,
         method: RpcMethod.SetLogObserver,

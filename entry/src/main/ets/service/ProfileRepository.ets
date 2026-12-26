@@ -716,6 +716,7 @@ export class ProfileRepository {
             try { await fileIo.rename(path, path + '.retired'); } catch (_) { /* retain old data if cleanup unavailable */ }
             await this.removeQuietly(path + '.retired');
           }
+          await this.removeQuietly(`${path}.bak`);
         }
         try { await this.writeText(this.backupIndexPath, JSON.stringify(next), true); } catch (_) { /* main index committed */ }
       }
@@ -769,7 +770,8 @@ export class ProfileRepository {
       updated: profile.updated,
       extra: normalizedUrl === profile.url ? profile.extra : undefined,
       proxySelected: profile.proxySelected,
-      updateCommitId: profile.updateCommitId
+      updateCommitId: profile.updateCommitId,
+      pinnedAt: profile.pinnedAt
     };
     store.profiles = store.profiles.map((item: Profile) => item.uid === uid ? updated : item);
     await this.saveIndex(store);
@@ -808,6 +810,14 @@ export class ProfileRepository {
         console.warn('[ProfileRepository] 删除配置文件失败: ' + (error as Error).message);
       }
     }
+    const backupPath = `${path}.bak`;
+    if (await this.exists(backupPath)) {
+      try {
+        await fileIo.unlink(backupPath);
+      } catch (error) {
+        console.warn('[ProfileRepository] 删除配置备份失败: ' + (error as Error).message);
+      }
+    }
   }
 
   private async saveNewProfile(profile: Profile, content: string): Promise<void> {
@@ -819,7 +829,12 @@ export class ProfileRepository {
     if (store.current.length === 0) {
       store.current = profile.uid;
     }
-    await this.saveIndex(store);
+    try {
+      await this.saveIndex(store);
+    } catch (error) {
+      await this.removeQuietly(this.profilePath(profile.uid));
+      throw error as Error;
+    }
   }
 
   /**
@@ -1222,24 +1237,28 @@ export class ProfileRepository {
   /** 名称只取可信、无凭据的主机标识，绝不用整条 URL 或可能含路径的字符串。 */
   private nameFromUrl(url: string): string {
     const info = inspectSubscriptionUrl(url, true);
-    return info.host.length > 0 ? info.host : I18n.t('profile_repo_remote_default');
+    const name = info.host.length > 0 ? info.host : I18n.t('profile_repo_remote_default');
+    return name.slice(0, 80);
   }
 
   private nameFromShareLinks(result: ShareLinkResult): string {
     if (result.count === 1 && result.firstName.length > 0) {
-      return result.firstName;
+      return result.firstName.slice(0, 80);
     }
-    return result.firstName.length > 0 ?
+    const name = result.firstName.length > 0 ?
       I18n.t('profile_repo_share_multi', result.firstName, result.count) : I18n.t('profile_repo_share_default');
+    return name.slice(0, 80);
   }
 
   private nameFromUri(uri: string): string {
     const encoded = uri.substring(uri.lastIndexOf('/') + 1);
     try {
       const decoded = decodeURIComponent(encoded);
-      return decoded.length > 0 ? decoded : I18n.t('config_type_local');
+      const name = decoded.length > 0 ? decoded : I18n.t('config_type_local');
+      return name.slice(0, 80);
     } catch (error) {
-      return encoded.length > 0 ? encoded : I18n.t('config_type_local');
+      const name = encoded.length > 0 ? encoded : I18n.t('config_type_local');
+      return name.slice(0, 80);
     }
   }
 }

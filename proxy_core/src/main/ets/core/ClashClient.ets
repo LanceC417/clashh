@@ -246,14 +246,14 @@ export class ClashClient {
 
   /** 解析并分发单条完整帧；坏帧只丢弃该帧，不打印载荷内容。 */
   private handleFrame(frame: string): void {
-    let result: RpcResult;
+    let result: RpcResult | null;
     try {
-      result = JSON.parse(frame) as RpcResult;
+      result = JSON.parse(frame) as RpcResult | null;
     } catch (error) {
       console.warn('[ClashClient] 丢弃非法 RPC 帧: ' + String(frame.length) + ' 字符');
       return;
     }
-    if (typeof result.key !== 'number') {
+    if (result === null || typeof result !== 'object' || typeof result.key !== 'number') {
       console.warn('[ClashClient] 丢弃缺少 key 的 RPC 帧');
       return;
     }
@@ -291,6 +291,7 @@ export class ClashClient {
     const buffered: number = error.bufferedBytes;
     console.error('[ClashClient] RPC 分帧错误，断开连接: code=' + String(errorCode) +
       ', buffered=' + String(buffered));
+    ++this.connectionEpoch;
     this.frameDecoder.reset();
     const closingClient = this.client;
     this.client = null;
@@ -305,12 +306,21 @@ export class ClashClient {
     }
   }
 
-  /** 连接关闭：所有未完成请求失败，并丢弃半包（避免重连后旧数据与新响应拼接）。 */
+  /** 连接关闭：所有未完成请求失败，释放底层 socket 与事件监听，并丢弃半包。 */
   private handleClose(): void {
+    ++this.connectionEpoch;
+    const closingClient = this.client;
     this.client = null;
     this.frameDecoder.reset();
     this.rejectPendingRequests(I18n.t('rpc_connection_closed'));
     this.setState(ClashClientState.Disconnected);
+    if (closingClient) {
+      closingClient.off('message');
+      closingClient.off('close');
+      closingClient.close().catch((closeError: Error) => {
+        console.warn('[ClashClient] 对端关闭后清理连接失败: ' + closeError.message);
+      });
+    }
   }
 
   private rejectPendingRequests(message: string): void {

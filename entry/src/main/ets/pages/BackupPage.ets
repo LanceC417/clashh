@@ -5,6 +5,7 @@ import { I18n } from 'proxy_core';
 import { immersiveDestinationTitle } from '../common/ImmersiveDestinationTitle';
 import { showClashToast, showClashDialog } from '../common/ClashPopup';
 import { BackupService, BackupDocument } from '../service/BackupService';
+import { refreshAllCards } from '../service/CardStateStore';
 
 @Component
 export struct BackupPage {
@@ -124,9 +125,17 @@ export struct BackupPage {
       if (result.index !== 1) return;
       await this.service().restore(document, replace);
       this.preview = null;
+      this.flow = 'choose';
       this.status = I18n.t('backup_restore_success');
+      const changeEpoch = AppStorage.get<number>('ClashH.profileChangeEpoch') ?? 0;
+      AppStorage.setOrCreate<number>('ClashH.profileChangeEpoch', changeEpoch + 1);
+      void refreshAllCards(this.getUIContext().getHostContext() as common.UIAbilityContext, false);
       showClashToast(this.getUIContext(), this.status);
-    } catch (error) { this.fail(error as Error); }
+    } catch (error) {
+      const err = error as Error;
+      if (err.message === 'dialog_cancelled') return;
+      this.fail(err);
+    }
     finally { this.busy = false; }
   }
 

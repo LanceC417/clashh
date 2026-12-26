@@ -218,6 +218,25 @@ export function parseShareLink(line: string): ShareLink | undefined {
     link.query = parseQuery(rest.substring(mark + 1));
     rest = rest.substring(0, mark);
   }
+  // 先拆 path 再拆 userinfo，避免 path 含 '@' 时误切 authority；
+  // 兼容 SIP002 ss://base64(method:pass)@host:port 中 base64 可能包含 '/' 的情形。
+  let authority = rest;
+  const firstSlash = rest.indexOf('/');
+  if (firstSlash >= 0) {
+    const atAfterSlash = rest.indexOf('@', firstSlash);
+    const hasAuthoritySlash = link.scheme === 'ss' && atAfterSlash >= 0;
+    if (!hasAuthoritySlash) {
+      link.path = rest.substring(firstSlash);
+      authority = rest.substring(0, firstSlash);
+    } else {
+      const pathSlash = rest.indexOf('/', atAfterSlash);
+      if (pathSlash >= 0) {
+        link.path = rest.substring(pathSlash);
+        authority = rest.substring(0, pathSlash);
+      }
+    }
+  }
+  rest = authority;
   const at = rest.lastIndexOf('@');
   if (at >= 0) {
     link.rawUserInfo = rest.substring(0, at);
@@ -230,11 +249,6 @@ export function parseShareLink(line: string): ShareLink | undefined {
     } else {
       link.username = safeDecode(link.rawUserInfo);
     }
-  }
-  const slash = rest.indexOf('/');
-  if (slash >= 0) {
-    link.path = rest.substring(slash);
-    rest = rest.substring(0, slash);
   }
   if (rest.startsWith('[')) {
     // IPv6 字面量：[::1]:443

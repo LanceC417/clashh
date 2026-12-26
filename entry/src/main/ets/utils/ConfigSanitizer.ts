@@ -8,7 +8,7 @@ export function sanitizeSubscriptionConfig(
 ): void {
   rawConfig['allow-lan'] = false;
   rawConfig['bind-address'] = '127.0.0.1';
-  rawConfig['lan-allowed-ips'] = [];
+  rawConfig['lan-allowed-ips'] = ['127.0.0.0/8', '::1/128'];
   rawConfig['lan-disallowed-ips'] = [];
   rawConfig['port'] = 0;
   rawConfig['socks-port'] = 0;

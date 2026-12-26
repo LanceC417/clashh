@@ -9,8 +9,8 @@
 
 const IPV4_CORE = '(?:\\d{1,3}\\.){3}\\d{1,3}';
 const URL_CORE = 'https?://[^\\s,;\"\'<>]+';
-const IPV6_SHORT_CORE = '\\b[0-9a-fA-F:.]*::[0-9a-fA-F:.]*\\b';
-const IPV6_FULL_CORE = '\\b(?=[0-9a-fA-F:]*[a-fA-F])(?:[0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:.]+\\b';
+const IPV6_SHORT_CORE = '(?<![0-9a-fA-F:])[0-9a-fA-F:.]*::[0-9a-fA-F:.]*(?![0-9a-fA-F:])';
+const IPV6_FULL_CORE = '(?<![0-9a-fA-F:])(?:(?:[0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F:.]+|(?=[0-9a-fA-F:]*[a-fA-F])(?:[0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:.]+)(?![0-9a-fA-F:])';
 
 export function maskSubscriptionUrl(url: string): string {
   const trimmed = url.trim();

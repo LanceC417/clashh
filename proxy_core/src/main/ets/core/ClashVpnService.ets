@@ -52,6 +52,8 @@ export abstract class ClashVpnService {
   /** 平台 create/destroy 未真实收尾前不创建下一份；不依赖对象引用推测系统隔离。 */
   private pendingVpnCreate: Promise<number> | null = null;
   private retiringVpn: Promise<void> | null = null;
+  private retiringConnection: vpnExtension.VpnConnection | undefined;
+  private retiredConnection: vpnExtension.VpnConnection | undefined;
   private vpnRetirementFailed: boolean = false;
   /** 每条客户端连接的 framing 状态（clientId -> 状态）。 */
   private clientStates: Map<number, ClientFramingState> = new Map();
@@ -226,8 +228,12 @@ export abstract class ClashVpnService {
     let timer: number = -1;
     // deadline 不会取消系统调用。晚到的成功必须在返回 fd 前检测代际并销毁自身。
     const operation = Promise.resolve().then((): Promise<number> => created.create(config)).then(async (fd: number): Promise<number> => {
-      if (epoch !== this.vpnEpoch || this.vpnConnection !== created) {
-        try { await created.destroy(); } catch (_) { this.vpnRetirementFailed = true; }
+      if (epoch !== this.vpnEpoch || this.vpnConnection !== created || fd < 0) {
+        if (epoch === this.vpnEpoch && this.vpnConnection === created) {
+          ++this.vpnEpoch;
+          this.vpnConnection = undefined;
+        }
+        try { await this.retireVpn(created); } catch (_) { this.vpnRetirementFailed = true; }
         return -1;
       }
       return fd;
@@ -248,8 +254,10 @@ export abstract class ClashVpnService {
         this.vpnConnection = undefined;
       }
       // 超时并不取消系统 create；保留 pending 门，晚到成功销毁完成前禁止下次创建。
-      // 真正 create 已失败时也等待本对象的清理；不留下未观测的 destroy 与新隧道交叉。
-      if (this.pendingVpnCreate !== operation) await this.retireVpn(created);
+      // 真正 create 已失败时也清理本对象，但不让 destroy 异常掩盖原始 create 错误。
+      if (this.pendingVpnCreate !== operation) {
+        try { await this.retireVpn(created); } catch (_) {}
+      }
       throw error as Error;
     } finally {
       if (timer >= 0) clearTimeout(timer);
@@ -296,18 +304,30 @@ export abstract class ClashVpnService {
     }
   }
 
-  /** 退休门一直保留到平台 destroy 返回；同一扩展不得在旧销毁期间新建隧道。 */
+  /** 退休门一直保留到平台 destroy 返回；同一实例最多 destroy 一次，避免重复销毁误锁扩展。 */
   private async retireVpn(closing: vpnExtension.VpnConnection): Promise<void> {
+    if (this.retiredConnection === closing) {
+      return;
+    }
+    if (this.retiringConnection === closing && this.retiringVpn !== null) {
+      await this.retiringVpn;
+      return;
+    }
+    this.retiringConnection = closing;
     const pending = Promise.resolve().then((): Promise<void> => closing.destroy());
     this.retiringVpn = pending;
     try {
       await pending;
+      this.retiredConnection = closing;
     } catch (error) {
       // 平台销毁失败后不能假设安全；本扩展只允许销毁，不再建立新隧道。
       this.vpnRetirementFailed = true;
       throw error as Error;
     } finally {
-      if (this.retiringVpn === pending) this.retiringVpn = null;
+      if (this.retiringVpn === pending) {
+        this.retiringVpn = null;
+        this.retiringConnection = undefined;
+      }
     }
   }
 

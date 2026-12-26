@@ -6,7 +6,7 @@
 // RequestHistoryStore、ConnectionListStore）。页面只做渲染与用户操作入口，避免把
 // 分页/上限/错误保留/返回值解析等规则散落在 @Component 里而无法测试。
 
-import { I18n, ClashClient, ConnectionInfo, RpcMethod, ProxyGroup, Proxy, isProxyGroup } from 'proxy_core';
+import { I18n, ClashClient, ClashClientState, ConnectionInfo, RpcMethod, ProxyGroup, Proxy, isProxyGroup } from 'proxy_core';
 import { common } from '@kit.AbilityKit';
 import { ProfileRepository, ProfileStoreData } from '../service/ProfileRepository';
 import { ensureCoreProfile } from '../service/CoreSession';
@@ -227,7 +227,13 @@ export function readBatchDelayValues(raw: string, expectedCount: number): number
  * 批量结果元素可能被 VpnAbility 原样透传为 JSON 字符串（数组元素是字符串），
  * 也可能是 {"value":..}/{"delay":..} 对象；两种都要解析，缺失/非法一律 -1（超时）。
  */
-function readBatchItem(item: DelayResponse): number {
+function readBatchItem(item: DelayResponse | number | null | undefined): number {
+  if (item === null || item === undefined) {
+    return -1;
+  }
+  if (typeof item === 'number') {
+    return Number.isFinite(item) && item > 0 ? item : -1;
+  }
   const value = typeof item.value === 'number' ? item.value : -1;
   const delay = typeof item.delay === 'number' ? item.delay : -1;
   const resolved = value > 0 ? value : delay;
@@ -789,8 +795,8 @@ export class ProxyViewModel {
    * 切换成功后的列表刷新与持久化是 best-effort，失败只记录告警，不能误报“切换失败”。
    */
   async setMode(mode: string): Promise<void> {
-    const client = this.client;
     this.cancelDelayTests();
+    const client = await this.ensureInteractiveClient();
     await client.request(RpcMethod.SetOptionState, [JSON.stringify({ mode })], 35000);
     // 内核已切换。作废切换前发出的列表查询，避免旧响应晚到覆盖新的 GLOBAL.now。
     const epoch = ++this.refreshEpoch;
@@ -826,9 +832,11 @@ export class ProxyViewModel {
    * 切换成功后的持久化与刷新是 best-effort，失败只记录告警，不能误报“切换失败”。
    */
   async selectProxy(groupName: string, proxyName: string): Promise<void> {
-    const raw = await this.client.request(RpcMethod.ChangeProxy, [groupName, proxyName]);
+    const client = await this.ensureInteractiveClient();
+    const raw = await client.request(RpcMethod.ChangeProxy, [groupName, proxyName]);
     // 成功时内核返回空串（VpnAbility 转成 {"status":"ok"}）；其他结构按失败处理。
     parseChangeProxyResult(raw);
+    const epoch = ++this.refreshEpoch;
     // 先落地本地选择：后续刷新失败也不能退回旧节点。
     this.applySelectionLocally(groupName, proxyName);
     this.notify();
@@ -840,11 +848,21 @@ export class ProxyViewModel {
       }
     }
     try {
-      await this.queryGroups();
+      await this.queryGroups(epoch, client);
     } catch (error) {
       console.warn('[ProxyViewModel] 切换后刷新代理组失败: ' + (error as Error).message);
     }
     this.notify();
+  }
+
+  /** 离线 20s 预热回收后，节点/模式切换同样需要按需拉起预览内核。 */
+  private async ensureInteractiveClient(): Promise<ClashClient> {
+    if (!this.context || this.profileUid.length === 0 || this.client.getState() === ClashClientState.Connected) {
+      return this.client;
+    }
+    const client = await ensureCoreProfile(this.context as common.UIAbilityContext, this.profileUid);
+    this.client = client;
+    return client;
   }
 
   /** 本地立即落地选择：组对象与 proxies 映射引用同一批对象。 */
@@ -889,19 +907,22 @@ export class ProxyViewModel {
 
   // A cached list can survive the offline preview process. Every explicit
   // measurement must acquire a live core on demand, without starting TUN.
-  private async prepareProbeClient(run: number): Promise<ClashClient> {
+  private singleProbeEpoch: number = 0;
+
+  private async prepareProbeClient(run: number, singleProbe: boolean = false): Promise<ClashClient> {
     if (!this.context) return this.client;
     const context = this.context as common.UIAbilityContext;
     const uid = this.profileUid;
-    const token = await waitForPreviewReadLease((): boolean => run === this.delayGroupRun);
+    const stillValid = (): boolean => singleProbe ? run === this.singleProbeEpoch : run === this.delayGroupRun;
+    const token = await waitForPreviewReadLease(stillValid);
     if (token === 0) throw new Error(I18n.t('subscription_operation_busy'));
     try {
       const store = await new ProfileRepository(context).list();
-      if (run !== this.delayGroupRun || uid.length === 0 || store.current !== uid) {
+      if (!stillValid() || uid.length === 0 || store.current !== uid) {
         throw new Error(I18n.t('subscription_operation_busy'));
       }
       const client = await ensureCoreProfile(context, uid, false, false, token);
-      if (run !== this.delayGroupRun || uid !== this.profileUid) {
+      if (!stillValid() || uid !== this.profileUid) {
         throw new Error(I18n.t('subscription_operation_busy'));
       }
       this.client = client;
@@ -915,16 +936,16 @@ export class ProxyViewModel {
   async testDelay(name: string): Promise<number> {
     if (!this.canProbe(name) || this.delayBook.isTesting(name)) return this.localDelayOf(name);
     const token = this.delayBook.begin(name);
-    const run = this.delayGroupRun;
+    const run = this.singleProbeEpoch;
     const guarded = this.context !== null;
     if (guarded) beginDelayProbeUse();
     this.syncTesting();
     this.notify();
     try {
-      const client = await this.prepareProbeClient(run);
+      const client = await this.prepareProbeClient(run, true);
       const result = await this.probeOne(name, token, client);
       try {
-        if (run === this.delayGroupRun && client === this.client) await this.queryGroups();
+        if (run === this.singleProbeEpoch && client === this.client) await this.queryGroups();
       } catch (_) {}
       this.notify();
       return result;
@@ -1005,6 +1026,7 @@ export class ProxyViewModel {
   cancelDelayTests(): void {
     const changed = this.testingGroup.length > 0 || this.testing.size > 0;
     ++this.delayGroupRun;
+    ++this.singleProbeEpoch;
     this.delayBook.cancelPending();
     this.testingGroup = '';
     this.syncTesting();

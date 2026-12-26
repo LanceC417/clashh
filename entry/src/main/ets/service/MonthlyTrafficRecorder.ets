@@ -375,7 +375,8 @@ export class MonthlyTrafficAccumulator {
     if (resolution.rolledForward) {
       this.month = resolution.month;
       this.rows = [];
-      if (this.previous) {
+      this.gaps = [];
+      if (this.previous && this.pendingGapFromMonth.length === 0) {
         this.pendingGapFromMonth = resolution.previousMonth;
       }
     } else if (!isMonthKey(this.month)) {
@@ -534,16 +535,27 @@ export class MonthlyTrafficRecorder {
   private pending: string = '';
   private writing: Promise<void> | null = null;
   private writeTimer: number = -1;
+  private disposed: boolean = false;
 
   constructor(context: common.Context) {
     this.path = context.filesDir + FILE_NAME;
   }
 
+  dispose(): void {
+    this.disposed = true;
+    this.cancelScheduledWrite();
+    if (this.loadRetryTimer >= 0) {
+      clearTimeout(this.loadRetryTimer);
+      this.loadRetryTimer = -1;
+    }
+  }
+
   async load(): Promise<void> {
-    if (this.loaded || this.loading) {
+    if (this.loaded || this.loading || this.disposed) {
       return;
     }
     this.loading = true;
+    let needsRetry: boolean = false;
     try {
       const saved = await readSaved(this.path);
       if (saved) {
@@ -565,28 +577,30 @@ export class MonthlyTrafficRecorder {
       console.warn('[MonthlyTrafficRecorder] 本月流量账本暂不可读取（第 ' + String(this.loadAttempts) +
         ' 次），保留原文件，未以零账本覆盖');
       if (this.loadAttempts >= MAX_LOAD_ATTEMPTS) {
-        await this.quarantineUnreadable();
+        needsRetry = !(await this.quarantineUnreadable());
       } else {
-        this.scheduleLoadRetry();
+        needsRetry = true;
       }
     } finally {
       this.loading = false;
+    }
+    if (needsRetry && !this.disposed) {
+      this.scheduleLoadRetry();
     }
   }
 
   /**
    * 连续多次读失败才视为损坏：把原文件改名备份（不删除、不覆盖），
-   * 然后以空账本继续，避免一个坏文件永久停记账；rename 也失败时继续重试。
+   * 然后以空账本继续，避免一个坏文件永久停记账；rename 也失败时返回 false 交由调用方重试。
    */
-  private async quarantineUnreadable(): Promise<void> {
+  private async quarantineUnreadable(): Promise<boolean> {
     const backup: string = this.path + '.corrupt.' + String(Date.now());
     try {
       await fileIo.rename(this.path, backup);
     } catch (_) {
       console.warn('[MonthlyTrafficRecorder] 损坏账本备份失败，继续保留原文件并重试读取');
       this.loadAttempts = 0;
-      this.scheduleLoadRetry();
-      return;
+      return false;
     }
     console.warn('[MonthlyTrafficRecorder] 账本连续不可读，已备份到 ' + backup + ' 并以空账本继续');
     this.loadAttempts = 0;
@@ -597,10 +611,11 @@ export class MonthlyTrafficRecorder {
     if (pending && this.ledger.begin(pending.profileId, pending.counters, pending.at)) {
       this.markDirty(pending.at);
     }
+    return true;
   }
 
   private scheduleLoadRetry(): void {
-    if (this.loaded || this.loading || this.loadRetryTimer >= 0) {
+    if (this.loaded || this.loading || this.disposed || this.loadRetryTimer >= 0) {
       return;
     }
     this.loadRetryTimer = setTimeout(() => {
@@ -711,7 +726,7 @@ export class MonthlyTrafficRecorder {
     } finally {
       this.writing = null;
     }
-    if (failed && this.pending) {
+    if (failed && this.pending && !this.disposed) {
       this.scheduleWrite(WRITE_RETRY_MS);
     }
   }

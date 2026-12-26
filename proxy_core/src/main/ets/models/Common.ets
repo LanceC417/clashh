@@ -364,6 +364,10 @@ export class TrafficSessionLedger {
       this.baselineDown = downloadTotal;
       this.initialized = true;
       this.lastActive = {};
+      this.pendingSample = {};
+      this.frozenIds = {};
+      this.frozenOrder = [];
+      this.frozenContrib = {};
       this.closedEgress = {};
       this.closedRule = {};
       this.seenAttributed = false;

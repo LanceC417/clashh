@@ -27,6 +27,9 @@ export class SocketProxyService {
   private context: common.Context;
   /** socket 文件路径 */
   private socketPath: string = '';
+  /** 服务是否已销毁：防止 init() 异步返回后在已销毁实例上重新 listen。 */
+  private destroyed: boolean = false;
+  private listening: boolean = false;
 
   constructor(context: common.Context, vpnService: ClashVpnService) {
     this.context = context;
@@ -43,8 +46,20 @@ export class SocketProxyService {
   async startService(): Promise<void> {
     try {
       await this.cleanup();
+      if (this.destroyed) {
+        return;
+      }
       await this.vpnService.init();
+      if (this.destroyed) {
+        return;
+      }
       await this.server.listen({ address: this.socketPath });
+      this.listening = true;
+      if (this.destroyed) {
+        await this.closeServer();
+        await this.cleanup();
+        return;
+      }
       this.server.on('connect', (client: socket.LocalSocketConnection) => {
         console.info('[SocketProxyService] 客户端已连接: ' + client.clientId);
         this.clientPool.set(client.clientId, client);
@@ -65,6 +80,7 @@ export class SocketProxyService {
       console.info('[SocketProxyService] 监听启动: ' + this.socketPath);
     } catch (e) {
       console.error('[SocketProxyService] 启动失败:', (e as Error).message);
+      await this.closeServer();
       await this.cleanup();
       throw new Error('[SocketProxyService] 启动失败: ' + (e as Error).message);
     }
@@ -72,6 +88,7 @@ export class SocketProxyService {
 
   /** 停止服务并清理 */
   async destroy(): Promise<void> {
+    this.destroyed = true;
     const closeTasks: Promise<void>[] = [];
     this.clientPool.forEach((client: socket.LocalSocketConnection) => {
       client.off('message');
@@ -83,9 +100,24 @@ export class SocketProxyService {
     });
     await Promise.all(closeTasks);
     this.clientPool.clear();
-    this.server.off('connect');
+    await this.closeServer();
     await this.vpnService.stopVpn();
     await this.cleanup();
+  }
+
+  private async closeServer(): Promise<void> {
+    try {
+      this.server.off('connect');
+    } catch (_) {}
+    if (!this.listening) {
+      return;
+    }
+    this.listening = false;
+    try {
+      await this.server.close();
+    } catch (error) {
+      console.warn('[SocketProxyService] 关闭监听 socket 失败: ' + (error as Error).message);
+    }
   }
 
   /** 清理 socket 文件与 VPN */

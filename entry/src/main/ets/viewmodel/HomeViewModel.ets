@@ -203,6 +203,7 @@ export class HomeViewModel {
       clearInterval(this.timer);
       this.timer = -1;
       this.forceRefresh = false;
+      this.observationEpoch++;
       this.service.stop();
     }
   }
@@ -263,23 +264,9 @@ export class HomeViewModel {
     this.emitConnected(currentProfile, this.presence.isChecking());
   }
 
-  /** 查询节点/版本（带节流）：失败只标记 stale，不清空上次数据。 */
-  private async refreshProxyInfo(now: number, force: boolean): Promise<void> {
-    if (!force && !shouldRefreshThrottled(now, this.lastProxyInfoAt, HOME_PROXY_INFO_INTERVAL_MS)) {
-      return;
-    }
-    this.lastProxyInfoAt = now;
-    try {
-      const versionRaw = await this.client.request(RpcMethod.GetVersion);
-      const proxiesRaw = await this.client.request(RpcMethod.QueryProxyGroup);
-      const version = JSON.parse(versionRaw) as VersionResponse;
-      const proxies = JSON.parse(proxiesRaw) as ProxiesResponse;
-      const currentNode = this.findCurrentNode(proxies);
-      this.infoCache.applySuccess(currentNode, version.version, now);
-    } catch (e) {
-      console.warn('[HomeViewModel] 节点/版本信息暂不可用: ' + (e as Error).message);
-      this.infoCache.applyFailure((e as Error).message);
-    }
+  /** 查询节点/版本：HomePage 由 HomeProxySection 展示出口与节点，跳过每 5s 全量 GetVersion/QueryProxyGroup。 */
+  private async refreshProxyInfo(_now: number, _force: boolean): Promise<void> {
+    return;
   }
 
   private emitConnected(currentProfile: string, checking: boolean): void {

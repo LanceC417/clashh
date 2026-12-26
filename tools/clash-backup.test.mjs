@@ -93,10 +93,10 @@ function serviceFixture({active=false,desired=false,indexFailure=false,snapshot=
  const old={...values};
  const prefs={get:async(k,d)=>values[k]??d,put:async(k,v)=>{values[k]=v;},flush:async()=>{}};
  class Repository {async snapshotForBackup(){return snapshot;} async restoreFromBackup(_snapshot,_replace,before){await before();if(indexFailure)throw Error('synthetic-disk-failure');commits++;}}
- const Service=new Function('preferences','ProfileRepository','VpnControlService','VpnSessionStore','isOwnVpnActive','beginProfileRestore','endProfileRestore','awaitWarmUp','resetWarmUp','inspectConfigContent','util',
+ const Service=new Function('preferences','ProfileRepository','VpnControlService','VpnSessionStore','isOwnVpnActive','beginProfileRestore','endProfileRestore','awaitWarmUp','resetWarmUp','inspectConfigContentAsync','util',
  formatCode+'\n'+stripTypeScriptTypes(serviceSource)+'\nreturn BackupService;')(
- {getPreferences:async()=>prefs},Repository,{isConnecting:()=>false},class{async read(){return {desired};}},
- async()=>active,()=>{if(gate)return false;gate=true;return true;},()=>{gate=false;},async()=>{},()=>{},()=>({valid:true}),nativeUtil);
+ {getPreferences:async()=>prefs},Repository,{isConnecting:()=>false,waitForProfileRestoreIdle:async()=>{}},class{async read(){return {desired};}},
+ async()=>active,()=>{if(gate)return false;gate=true;return true;},()=>{gate=false;},async()=>{},()=>{},async()=>({valid:true}),nativeUtil);
  const service=new Service({});
  const doc={version:1,createdAt:Date.now(),profiles:{current:'p1',entries:[{profile:{uid:'p1',name:'Saved profile',type:'local'},content:'synthetic YAML'}]},
  settings:{language:'en-US',theme:'dark',dns:'1.1.1.1',mixedPort:9999,mode:'global',domesticDirect:false}};

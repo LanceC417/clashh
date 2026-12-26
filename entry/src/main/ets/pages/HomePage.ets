@@ -61,6 +61,8 @@ export struct HomePage {
   @StorageProp('ClashH.autoCheckExitIp') @Watch('onAutoCheckChanged') autoCheckExitIp: boolean = false;
   private checker: ExitChecker = new ExitChecker();
   @State private ipResult: ExitCheckState = new ExitCheckState();
+  private routeUpdateSeq: number = 0;
+  private isMounted: boolean = false;
   private vm: HomeViewModel = new HomeViewModel();
   /** 普通核对只在后台执行，只有实际重连才占用连接按钮。 */
   private recoveryCheckInFlight: boolean = false;
@@ -80,15 +82,32 @@ export struct HomePage {
   };
 
   aboutToAppear(): void {
-    this.checker.onChange = (result: ExitCheckState) => { this.ipResult = result; };
+    this.isMounted = true;
+    this.checker.onChange = (result: ExitCheckState) => {
+      const bothIdle = !result.busy && !result.failed && result.info === undefined &&
+        result.checked.length === 0 && !result.backup &&
+        !this.ipResult.busy && !this.ipResult.failed && this.ipResult.info === undefined &&
+        this.ipResult.checked.length === 0 && !this.ipResult.backup;
+      if (!bothIdle) {
+        this.ipResult = result;
+      }
+    };
     this.vm.onStateChange = (s: HomeState) => {
       if (s.connected !== this.state.connected) this.checker.reset();
       // 错误属于发起连接时的配置；删除/切换后不能继续显示旧配置的失败。
       if (s.connected || s.currentProfile !== this.state.currentProfile || s.currentProfile.length === 0) this.connectError = '';
+      const nextChecking = s.checking ?? false;
+      if (s.connected === this.state.connected &&
+        nextChecking === this.state.checking &&
+        s.currentProfile === this.state.currentProfile &&
+        s.currentNode === this.state.currentNode &&
+        s.version === this.state.version) {
+        return;
+      }
       this.state = {
         connected: s.connected, connecting: this.state.connecting,
         // 未知/核对中必须一路透传：不能把 checking 丢掉后显示成「已连接」或「未连接」。
-        checking: s.checking ?? false,
+        checking: nextChecking,
         up: s.up, down: s.down, upTotal: s.upTotal, downTotal: s.downTotal,
         currentNode: s.currentNode, currentProfile: s.currentProfile, version: s.version
       };
@@ -152,7 +171,10 @@ export struct HomePage {
   }
 
   aboutToDisappear(): void {
+    this.isMounted = false;
+    this.routeUpdateSeq++;
     this.checker.reset();
+    this.vm.onStateChange = null;
     this.stopVisibleUpdates();
   }
 
@@ -409,11 +431,17 @@ export struct HomePage {
           }
         },
         onRoute: (exit: string, mode: string, key: string) => {
-          if (this.routeKey !== key) this.checker.reset();
           backgroundKeeper.setExit(exit);
-          this.routeExit = exit;
-          this.routeMode = mode;
-          this.routeKey = key;
+          const seq: number = ++this.routeUpdateSeq;
+          // HomeProxySection.aboutToAppear/onActiveChanged 会同步触发 onRoute；
+          // 推迟到微任务更新 @State 与重置 ipResult，避免渲染期修改状态触发 ArkUI 报错。
+          Promise.resolve().then((): void => {
+            if (!this.isMounted || seq !== this.routeUpdateSeq) return;
+            if (this.routeKey !== key) this.checker.reset();
+            this.routeExit = exit;
+            this.routeMode = mode;
+            this.routeKey = key;
+          });
         },
         overview: () => { this.HomeOverview(); },
         contentWidth: PageWidth(this.widthBp, this.heightBp),

@@ -212,24 +212,24 @@ export async function parseConfigContentAsync(content: string): Promise<Record<s
 @Concurrent
 export function inspectConfigContent(content: string): ConfigContentCheck {
   if (content.trim().length === 0) {
-    return { valid: false, reason: I18n.t('profile_content_empty'), proxyCount: 0, providerCount: 0 };
+    return { valid: false, reason: 'profile_content_empty', proxyCount: 0, providerCount: 0 };
   }
   // yaml 库在遇到空文档/只有注释时会返回 null，这里用联合类型如实表达，避免 NullPointerException。
   let root: Record<string, Object | undefined> | null | undefined = undefined;
   try {
     root = parseYaml(content);
   } catch (error) {
-    return { valid: false, reason: I18n.t('profile_content_invalid_yaml'), proxyCount: 0, providerCount: 0 };
+    return { valid: false, reason: 'profile_content_invalid_yaml', proxyCount: 0, providerCount: 0 };
   }
   if (root === undefined || root === null || typeof root !== 'object' || Array.isArray(root)) {
-    return { valid: false, reason: I18n.t('profile_content_top_mapping'), proxyCount: 0, providerCount: 0 };
+    return { valid: false, reason: 'profile_content_top_mapping', proxyCount: 0, providerCount: 0 };
   }
   const map = root as Record<string, Object | undefined>;
   const proxies = map['proxies'];
   let proxyCount = 0;
   if (proxies !== undefined && proxies !== null) {
     if (!Array.isArray(proxies)) {
-      return { valid: false, reason: I18n.t('profile_content_proxies_list'), proxyCount: 0, providerCount: 0 };
+      return { valid: false, reason: 'profile_content_proxies_list', proxyCount: 0, providerCount: 0 };
     }
     proxyCount = proxies.length;
   }
@@ -237,19 +237,28 @@ export function inspectConfigContent(content: string): ConfigContentCheck {
   let providerCount = 0;
   if (providers !== undefined && providers !== null) {
     if (typeof providers !== 'object' || Array.isArray(providers)) {
-      return { valid: false, reason: I18n.t('profile_content_providers_mapping'), proxyCount: 0, providerCount: 0 };
+      return { valid: false, reason: 'profile_content_providers_mapping', proxyCount: 0, providerCount: 0 };
     }
     providerCount = Object.keys(providers as Record<string, Object>).length;
   }
   if (proxyCount === 0 && providerCount === 0) {
-    return { valid: false, reason: I18n.t('profile_content_no_proxies'), proxyCount: 0, providerCount: 0 };
+    return { valid: false, reason: 'profile_content_no_proxies', proxyCount: 0, providerCount: 0 };
   }
   return { valid: true, reason: '', proxyCount: proxyCount, providerCount: providerCount };
 }
 
-/** 大型订阅的完整 YAML 解析放到后台线程，避免 UI 主线程触发 THREAD_BLOCK_6S。 */
+/** 大型订阅的完整 YAML 解析放到后台线程，避免 UI 主线程触发 THREAD_BLOCK_6S；文案在主线程翻译。 */
 export async function inspectConfigContentAsync(content: string): Promise<ConfigContentCheck> {
-  return await taskpool.execute(inspectConfigContent, content) as ConfigContentCheck;
+  const check = await taskpool.execute(inspectConfigContent, content) as ConfigContentCheck;
+  if (!check.valid && check.reason.length > 0) {
+    return {
+      valid: false,
+      reason: I18n.t(check.reason),
+      proxyCount: check.proxyCount,
+      providerCount: check.providerCount
+    };
+  }
+  return check;
 }
 
 // ---------------------------------------------------------------------------

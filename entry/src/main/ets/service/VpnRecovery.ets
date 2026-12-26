@@ -39,15 +39,19 @@ export async function recoverVpnIfNeeded(context: common.UIAbilityContext,
     return;
   }
   recoveryInFlight = true;
+  let pushedReconnecting: boolean = false;
+  let shouldRefreshCards: boolean = true;
   try {
     const active = await isOwnVpnActive();
     // null = 系统查询失败，状态未知，不重连也不翻灯，等下一次触发。
     if (active !== false) {
+      shouldRefreshCards = false;
       return;
     }
     // 网络切换时一次拓扑快照可能漏掉仍活动的 VPN。先确认，再触发有副作用的恢复。
     await new Promise<void>((resolve) => { setTimeout(resolve, 850); });
     if (VpnControlService.isConnecting() || await isOwnVpnActive() !== false) {
+      shouldRefreshCards = false;
       return;
     }
     const intent = await new VpnSessionStore(context).read();
@@ -56,6 +60,7 @@ export async function recoverVpnIfNeeded(context: common.UIAbilityContext,
       return;
     }
     hilog.info(0x0000, TAG, '检测到 VPN 被系统停止且用户仍想连接，开始自动恢复');
+    pushedReconnecting = true;
     await pushReconnectingToForms(context);
     await cancelVpnDropNotice();
     // automatic=true：失败时保留 desired，不回滚连接意图。
@@ -70,21 +75,24 @@ export async function recoverVpnIfNeeded(context: common.UIAbilityContext,
   } catch (error) {
     const message = (error as Error).message;
     hilog.warn(0x0000, TAG, '自动恢复失败（保留连接意图，等待下次机会）: %{public}s', message);
-    if (VpnControlService.isConnecting()) {
-      // 另一条连接流程刚好在跑：这次「正在切换」不是真的断线，不能发断线通知吓用户。
+    if (VpnControlService.isConnecting() || VpnControlService.isReleasing()) {
+      // 另一条连接/断开流程刚好在跑：不能发断线通知吓用户。
       hilog.info(0x0000, TAG, '另一条连接流程正在进行，跳过本次断线通知');
     } else {
       // 只有真的恢复不了才打扰用户，并说明是系统停止而不是我们主动断开。
       await publishVpnDropNotice(context, I18n.t('vpn_drop_reason', message));
     }
   } finally {
-    recoveryInFlight = false;
-    // 如果此时用户恰好手动发起了连接（或卡片切换），不要把它的 busy/节点状态
-    // 清掉——那条路径结束时自己会回刷，避免恢复流程与手动连接互相覆盖。
-    if (!VpnControlService.isConnecting()) {
-      // 先把「恢复中」这个临时态清掉，再按真实网卡状态全量回刷。
-      await clearTransientFormFlags(context);
-      await refreshAllCards(context, false);
+    try {
+      // 保持 recoveryInFlight 直到卡片清理完成，避免二次触发与本次清理交叉覆盖。
+      if (shouldRefreshCards && !VpnControlService.isConnecting()) {
+        if (pushedReconnecting) {
+          await clearTransientFormFlags(context);
+        }
+        await refreshAllCards(context, false);
+      }
+    } finally {
+      recoveryInFlight = false;
     }
   }
 }

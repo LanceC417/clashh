@@ -123,6 +123,7 @@ export struct HomeProxySection {
 
   aboutToDisappear(): void {
     this.snapshotEpoch++;
+    this.vm.onChange = null;
     this.vm.cancelRefresh();
     this.vm.cancelDelayTests();
   }

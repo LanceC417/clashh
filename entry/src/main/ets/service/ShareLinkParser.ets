@@ -173,16 +173,18 @@ function applyTransport(link: ShareLink, node: JsonNode, network: string): void 
     wsOpts.strAlways('path', link.get('path'));
     wsOpts.child('headers', headers);
     const earlyData = Number.parseInt(link.get('ed'), 10);
+    const earlyDataHeader = link.get('eh');
     if (!Number.isNaN(earlyData)) {
       if (network === 'ws') {
         wsOpts.num('max-early-data', earlyData);
-        wsOpts.str('early-data-header-name', 'Sec-WebSocket-Protocol');
+        wsOpts.str('early-data-header-name', earlyDataHeader.length > 0 ? earlyDataHeader : 'Sec-WebSocket-Protocol');
       } else {
         wsOpts.bool('v2ray-http-upgrade-fast-open', true);
+        if (earlyDataHeader.length > 0) {
+          wsOpts.str('early-data-header-name', earlyDataHeader);
+        }
       }
-    }
-    const earlyDataHeader = link.get('eh');
-    if (earlyDataHeader.length > 0) {
+    } else if (earlyDataHeader.length > 0) {
       wsOpts.str('early-data-header-name', earlyDataHeader);
     }
     node.child('ws-opts', wsOpts);
@@ -232,10 +234,13 @@ interface VmessJson {
 }
 
 function textOf(value: string | number | undefined): string {
-  if (value === undefined) {
-    return '';
+  if (typeof value === 'string') {
+    return value;
   }
-  return `${value}`;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return '';
 }
 
 function parseVmessJson(body: string, names: NameRegistry): JsonNode | undefined {
@@ -403,7 +408,7 @@ function applySsPlugin(plugin: string, node: JsonNode): void {
     opts.strAlways('mode', mode.length > 0 ? mode : 'websocket');
     opts.str('host', host);
     opts.str('path', info.get('path') ?? '');
-    opts.bool('tls', plugin.indexOf('tls') >= 0);
+    opts.bool('tls', info.has('tls'));
     node.child('plugin-opts', opts);
   }
 }

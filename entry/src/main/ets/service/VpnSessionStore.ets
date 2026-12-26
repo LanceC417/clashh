@@ -8,6 +8,7 @@ export interface VpnSessionIntent {
 }
 
 const DEFAULT_INTENT: VpnSessionIntent = { desired: false, profileId: '' };
+let sessionWriteQueue: Promise<void> = Promise.resolve();
 
 /** 用户的连接意图持久化在应用文件目录，供 UI 与 VPN 扩展进程共同读取。 */
 export class VpnSessionStore {
@@ -29,7 +30,13 @@ export class VpnSessionStore {
     return DEFAULT_INTENT;
   }
 
-  async write(intent: VpnSessionIntent): Promise<void> {
+  write(intent: VpnSessionIntent): Promise<void> {
+    const task = sessionWriteQueue.then(() => this.writeInternal(intent));
+    sessionWriteQueue = task.catch(() => {});
+    return task;
+  }
+
+  private async writeInternal(intent: VpnSessionIntent): Promise<void> {
     const tempPath = `${this.path}.tmp`;
     let file: fileIo.File | undefined;
     try {
@@ -59,8 +66,8 @@ export class VpnSessionStore {
       if (file) {
         try {
           await fileIo.close(file);
-        } catch (error) {
-          throw error as Error;
+        } catch (closeError) {
+          console.warn('[VpnSessionStore] 关闭临时文件失败: ' + (closeError as Error).message);
         }
       }
     }

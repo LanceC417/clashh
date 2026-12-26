@@ -68,17 +68,26 @@ export function defaultSnifferConfig(): Record<string, Object> {
 
 /** 兼容订阅把嗅探端口写成数字的常见格式；Go 核心只接受字符串数组。 */
 export function normalizeSnifferConfig(base: Object | undefined): Record<string, Object> {
-  const sniffer: Record<string, Object> = base === undefined || base === null
-    ? defaultSnifferConfig() : base as Record<string, Object>;
+  if (base === undefined || base === null) {
+    return defaultSnifferConfig();
+  }
+  if (typeof base !== 'object' || Array.isArray(base)) {
+    const fallback = defaultSnifferConfig();
+    if (typeof base === 'boolean' && !base) {
+      fallback['enable'] = false;
+    }
+    return fallback;
+  }
+  const sniffer: Record<string, Object> = base as Record<string, Object>;
   const sniffValue = sniffer['sniff'];
-  if (sniffValue === undefined || sniffValue === null) {
+  if (sniffValue === undefined || sniffValue === null || typeof sniffValue !== 'object' || Array.isArray(sniffValue)) {
     return sniffer;
   }
   const sniff = sniffValue as Record<string, Object>;
   const protocols = Object.keys(sniff);
   for (const protocol of protocols) {
     const protocolValue = sniff[protocol];
-    if (protocolValue === undefined || protocolValue === null) {
+    if (protocolValue === undefined || protocolValue === null || typeof protocolValue !== 'object' || Array.isArray(protocolValue)) {
       continue;
     }
     const protocolConfig = protocolValue as Record<string, Object>;
@@ -99,7 +108,7 @@ export function normalizeSnifferConfig(base: Object | undefined): Record<string,
 /** 以 base 为底、defaults 补齐缺失键。配置自己写了什么就以配置为准。 */
 export function withDefaults(base: Object | undefined, defaults: Record<string, Object>): Record<string, Object> {
   const merged: Record<string, Object> = defaults;
-  if (base === undefined || base === null) {
+  if (base === undefined || base === null || typeof base !== 'object' || Array.isArray(base)) {
     return merged;
   }
   const existing = base as Record<string, Object>;

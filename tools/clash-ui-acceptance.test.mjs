@@ -72,9 +72,9 @@ test('settings presentation binds native resources and reads actual preferences 
   assert.doesNotMatch(method(settings,'chooseLanguage'),/pushPath|pop\(|loadContent|router|settings_language_follow_restart/);
 });
 function backupFixture(names, deps = {}) {
-  const Fixture=new Function('I18n','picker','common','showClashDialog','showClashToast','$r',
+  const Fixture=new Function('I18n','picker','common','showClashDialog','showClashToast','refreshAllCards','$r',
     stripTypeScriptTypes('class Fixture {'+names.map(n=>method(backup,n)).join('\n')+'}')+';return Fixture;')(
-      {t:key=>key},deps.picker??{}, {}, deps.showDialog??(async()=>({index:1})),()=>{},x=>x);
+      {t:key=>key},deps.picker??{}, {}, deps.showDialog??(async()=>({index:1})),()=>{},async()=>{},x=>x);
   const page=new Fixture(); Object.assign(page,{busy:false,flow:'choose',password:'',confirmation:'',preview:null,status:'',encryptedBackup:null,restoreFileSelected:false,
     getUIContext:()=>({getHostContext:()=>({})}),fail:error=>{page.status=error.message;},service:()=>deps.service??{}});
   return page;
@@ -112,7 +112,16 @@ test('restore writes only after confirmation; cancelled confirmation keeps previ
   const cancelled=backupFixture(['restore'],{showDialog:async()=>({index:0}),service:{restore:async()=>calls.push('write')}});
   Object.assign(cancelled,{flow:'restore',preview});await cancelled.restore(true); assert.deepEqual(calls,[]); assert.equal(cancelled.preview,preview);
   const confirmed=backupFixture(['restore'],{service:{restore:async(doc,replace)=>calls.push([doc,replace])}});
-  Object.assign(confirmed,{flow:'restore',preview}); await confirmed.restore(false);assert.deepEqual(calls,[[preview,false]]);assert.equal(confirmed.preview,null);assert.equal(confirmed.status,'backup_restore_success');
+  const prevStorage = globalThis.AppStorage;
+  const store = new Map();
+  globalThis.AppStorage = { get: k => store.get(k), setOrCreate: (k, v) => store.set(k, v) };
+  try {
+    Object.assign(confirmed,{flow:'restore',preview}); await confirmed.restore(false);
+    assert.deepEqual(calls,[[preview,false]]);assert.equal(confirmed.preview,null);assert.equal(confirmed.flow,'choose');assert.equal(confirmed.status,'backup_restore_success');
+    assert.equal(store.get('ClashH.profileChangeEpoch'), 1);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.AppStorage; else globalThis.AppStorage = prevStorage;
+  }
 });
 test('backup flow back resets secrets but does not leave during active file or crypto work', () => {
   const page=backupFixture(['handleBack','resetFlow','clearSelectedFile']);Object.assign(page,{flow:'restore',password:'secret',busy:true});

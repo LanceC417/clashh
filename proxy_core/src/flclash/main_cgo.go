@@ -6,6 +6,70 @@
 
 package main
 
+/*
+#include <napi/native_api.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct {
+    char* payload;
+    size_t len;
+} clashh_log_event;
+
+static void clashhCallLog(napi_env env, napi_value cb, void* context, void* data) {
+    clashh_log_event* ev = (clashh_log_event*)data;
+    if (!ev) return;
+    if (env && cb) {
+        napi_value global, args[2];
+        if (napi_get_global(env, &global) == napi_ok &&
+            napi_create_string_utf8(env, "startLog", NAPI_AUTO_LENGTH, &args[0]) == napi_ok &&
+            napi_create_string_utf8(env, ev->payload ? ev->payload : "", ev->len, &args[1]) == napi_ok) {
+            napi_call_function(env, global, cb, 2, args, NULL);
+        }
+    }
+    free(ev->payload);
+    free(ev);
+}
+
+static napi_threadsafe_function clashhNewLogCallback(napi_env env, napi_value cb) {
+    napi_threadsafe_function result = NULL;
+    napi_value name;
+    if (napi_create_string_utf8(env, "ClashHLogObserver", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_threadsafe_function(env, cb, NULL, name, 256, 1, NULL, NULL,
+                                        NULL, clashhCallLog, &result) != napi_ok) {
+        return NULL;
+    }
+    return result;
+}
+
+static int clashhPostLog(napi_threadsafe_function fn, char* payload, size_t len) {
+    if (!fn) {
+        free(payload);
+        return 0;
+    }
+    clashh_log_event* ev = malloc(sizeof(*ev));
+    if (!ev) {
+        free(payload);
+        return 0;
+    }
+    ev->payload = payload;
+    ev->len = len;
+    if (napi_call_threadsafe_function(fn, ev, napi_tsfn_nonblocking) == napi_ok) {
+        return 1;
+    }
+    free(ev->payload);
+    free(ev);
+    return 0;
+}
+
+static void clashhAbortLogCallback(napi_threadsafe_function fn) {
+    if (fn) {
+        napi_release_threadsafe_function(fn, napi_tsfn_abort);
+    }
+}
+*/
+import "C"
+
 import (
 	"clashh/core/state"
 	"clashh/core/tunprobe"
@@ -13,6 +77,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unsafe"
 
 	napi "github.com/likuai2010/ohos-napi"
 	"github.com/likuai2010/ohos-napi/entry"
@@ -24,32 +89,35 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
-// ThreadsafeFunction 的生命周期：App 在每次启动/停止时重复注册回调，
-// 旧回调必须显式 release，否则每次重连都会泄漏一个 NAPI 回调。
+// ThreadsafeFunction 的生命周期：使用自定义 C TSFN（不在非 JS 线程触碰 napi_env、
+// 不向异步队列传 Go 栈指针），队列满时丢弃新日志以避免死锁。
 var (
 	napiTsLock sync.Mutex
-	logTsFunc  *js.TsFunc
+	logTsFunc  C.napi_threadsafe_function
 )
 
-func releaseTsFunc(ts *js.TsFunc) {
-	if ts == nil {
-		return
-	}
-	if status := napi.ReleaseThreadsafeFunction(ts.Value); status != napi.StatusOK && status != napi.StatusClosing {
-		mlog.Warnln("释放 NAPI 回调失败: status=%d", status)
-	}
-}
-
-func installLogCallback(ts *js.TsFunc) {
+func installLogCallback(ts C.napi_threadsafe_function) {
 	napiTsLock.Lock()
 	old := logTsFunc
 	logTsFunc = ts
 	napiTsLock.Unlock()
-	releaseTsFunc(old)
+	C.clashhAbortLogCallback(old)
 }
 
 func clearLogCallback() {
 	installLogCallback(nil)
+}
+
+// safeResolve/safeReject：JS 环境进入销毁阶段（napi_closing）时 ohos-napi 会 panic，
+// 后台 goroutine 收尾时必须捕获，避免拖垮进程。
+func safeResolve(promise *js.Promise, value any) {
+	defer func() { _ = recover() }()
+	promise.Resolve(value)
+}
+
+func safeReject(promise *js.Promise, err any) {
+	defer func() { _ = recover() }()
+	promise.Reject(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -112,8 +180,9 @@ func forceGc(env js.Env, this js.Value, args []js.Value) any {
 
 // shutdownClash：关闭隧道并释放内核运行状态
 func shutdownClash(env js.Env, this js.Value, args []js.Value) any {
-	handleShutdown()
+	handleStopLog()
 	clearLogCallback()
+	handleShutdown()
 	return nil
 }
 
@@ -141,17 +210,17 @@ func loadConfig(env js.Env, this js.Value, args []js.Value) any {
 func validateConfig(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(validateConfigResult(fmt.Errorf("缺少配置参数")))
+		safeResolve(promise, validateConfigResult(fmt.Errorf("缺少配置参数")))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	bytes := []byte(paramsString)
-	if nativeArgTooLarge(bytes) {
-		promise.Resolve(validateConfigResult(fmt.Errorf("配置参数过大")))
+	if nativeConfigTooLarge(bytes) {
+		safeResolve(promise, validateConfigResult(fmt.Errorf("配置参数过大")))
 		return promise
 	}
 	go func() {
-		promise.Resolve(handleValidateConfig(bytes))
+		safeResolve(promise, handleValidateConfig(bytes))
 	}()
 	return promise
 }
@@ -160,17 +229,17 @@ func validateConfig(env js.Env, this js.Value, args []js.Value) any {
 func updateConfig(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(updateConfigResult(fmt.Errorf("缺少配置参数")))
+		safeResolve(promise, updateConfigResult(fmt.Errorf("缺少配置参数")))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	bytes := []byte(paramsString)
-	if nativeArgTooLarge(bytes) {
-		promise.Resolve(updateConfigResult(fmt.Errorf("配置参数过大")))
+	if nativeConfigTooLarge(bytes) {
+		safeResolve(promise, updateConfigResult(fmt.Errorf("配置参数过大")))
 		return promise
 	}
 	go func() {
-		promise.Resolve(handleUpdateConfig(bytes))
+		safeResolve(promise, handleUpdateConfig(bytes))
 	}()
 	return promise
 }
@@ -204,17 +273,19 @@ func resetTraffic(env js.Env, this js.Value, args []js.Value) any {
 func changeProxy(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(changeProxyError("缺少切换参数"))
+		safeResolve(promise, changeProxyError("缺少切换参数"))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	if nativeArgTooLarge([]byte(paramsString)) {
-		promise.Resolve(changeProxyError("切换参数过大"))
+		safeResolve(promise, changeProxyError("切换参数过大"))
 		return promise
 	}
-	handleChangeProxy(paramsString, func(value string) {
-		promise.Resolve(value)
-	})
+	go func() {
+		handleChangeProxy(paramsString, func(value string) {
+			safeResolve(promise, value)
+		})
+	}()
 	return promise
 }
 
@@ -222,16 +293,16 @@ func changeProxy(env js.Env, this js.Value, args []js.Value) any {
 func asyncTestDelay(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
 	if len(args) < 1 {
-		promise.Resolve(delayResult(-1))
+		safeResolve(promise, delayResult(-1))
 		return promise
 	}
 	paramsString, _ := napi.GetValueStringUtf8(env.Env, args[0].Value)
 	if nativeArgTooLarge([]byte(paramsString)) {
-		promise.Resolve(delayResult(-1))
+		safeResolve(promise, delayResult(-1))
 		return promise
 	}
 	handleAsyncTestDelay(paramsString, func(value string) {
-		promise.Resolve(value)
+		safeResolve(promise, value)
 	})
 	return promise
 }
@@ -273,12 +344,14 @@ func getVersion(env js.Env, this js.Value, args []js.Value) any {
 	return fmt.Sprintf(`{"version":%q}`, Version)
 }
 
-// getMemory：获取 Go 内存占用（返回 Promise，与 d.ts 声明一致）
+// getMemory：获取 Go 内存占用（异步执行，避免 ReadMemStats STW 阻塞 JS 线程）
 func getMemory(env js.Env, this js.Value, args []js.Value) any {
 	promise := env.NewPromise()
-	handleGetMemory(func(value string) {
-		promise.Resolve(value)
-	})
+	go func() {
+		handleGetMemory(func(value string) {
+			safeResolve(promise, value)
+		})
+	}()
 	return promise
 }
 
@@ -339,22 +412,23 @@ func setMixedPort(env js.Env, this js.Value, args []js.Value) any {
 // ---------------------------------------------------------------------------
 
 // startLog：注册日志回调（args[0] 为 (message, value) 回调）。
-// 重新注册时先释放旧回调，避免 App 反复进入日志页时泄漏。
+// 重新注册时先中止并释放旧回调；回调字符串在 C 堆复制后投递到 JS 线程构造 napi_value。
 func startLog(env js.Env, this js.Value, args []js.Value) any {
 	if len(args) < 1 {
 		return nil
 	}
-	tsfn := env.CreateThreadsafeFunction(args[0], "startLog")
-	if tsfn.Status != napi.StatusOK {
-		mlog.Warnln("startLog 创建回调失败: status=%d", tsfn.Status)
+	tsfn := C.clashhNewLogCallback(C.napi_env(unsafe.Pointer(env.Env)), C.napi_value(unsafe.Pointer(args[0].Value)))
+	if tsfn == nil {
+		mlog.Warnln("startLog 创建回调失败")
 		return nil
 	}
-	installLogCallback(&tsfn)
+	installLogCallback(tsfn)
 	handleStartLog(func(value string) {
 		napiTsLock.Lock()
 		cb := logTsFunc
 		if cb != nil {
-			cb.Call(env.ValueOf("startLog"), env.ValueOf(value))
+			cstr := C.CString(value)
+			C.clashhPostLog(cb, cstr, C.size_t(len(value)))
 		}
 		napiTsLock.Unlock()
 	})
@@ -400,10 +474,10 @@ func updateDns(env js.Env, this js.Value, args []js.Value) any {
 	}
 	go func() {
 		if err := updateSystemDns(dnsList); err != nil {
-			promise.Reject(err.Error())
+			safeReject(promise, err.Error())
 			return
 		}
-		promise.Resolve(nil)
+		safeResolve(promise, nil)
 	}()
 	return promise
 }

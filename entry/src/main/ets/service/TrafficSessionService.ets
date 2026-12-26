@@ -350,12 +350,17 @@ export class TrafficSessionService {
     if (!this.lastState.connected && this.monthlyStateChanged(this.lastState)) {
       this.emit(this.disconnectedState());
     }
+    let probedActive: boolean | null = null;
     if (this.client.getState() !== ClashClientState.Connected) {
       // 仅在确有活动 VPN 时接回控制通道。离线的每秒采样不能替下一次连接抢开 Socket。
       const active = await isOwnVpnActive();
+      probedActive = active;
       if (token !== VpnControlService.observationToken()) return;
       if (active !== true) {
-        if (active === false) this.emit(this.disconnectedState());
+        if (active === false && (!this.hasEmittedState || this.lastState.connected || this.lastState.stale || this.monthlyStateChanged(this.lastState))) {
+          this.hasEmittedState = true;
+          this.emit(this.disconnectedState());
+        }
         return;
       }
       try {
@@ -374,7 +379,10 @@ export class TrafficSessionService {
       if (token !== VpnControlService.observationToken()) return;
       const tunnel = JSON.parse(tunnelRaw) as TunnelState;
       if (!tunnel.running) {
-        this.emit(this.disconnectedState());
+        if (probedActive === true || !this.hasEmittedState || this.lastState.connected || this.lastState.stale || this.monthlyStateChanged(this.lastState)) {
+          this.hasEmittedState = true;
+          this.emit(this.disconnectedState());
+        }
         return;
       }
       let runtimeMs: number | null = null;
@@ -385,11 +393,13 @@ export class TrafficSessionService {
       } catch (e) {
         console.warn('[TrafficSessionService] 运行时间不可用: ' + (e as Error).message);
       }
-      await this.loadAnchor();
-      // 同 payload 内含总量 + 活跃快照：二者同瞬，无竞态。
+      // 同 payload 内含总量 + 活跃快照 + 会话锚点：二者同瞬，无竞态。
       const connRaw = await this.client.request(RpcMethod.QueryConnections, ['with-monthly'], 5000);
       if (token !== VpnControlService.observationToken()) return;
       const sample = JSON.parse(connRaw) as TrafficAccountingSample;
+      if (!sample.anchor) {
+        await this.loadAnchor();
+      }
       // A standalone legacy response can still show session traffic, but must not
       // mix its counter with a stale monthly snapshot collected independently.
       if (sample.monthly && sample.monthly.month && sample.monthly.month.length > 0) {
@@ -587,30 +597,42 @@ export class TrafficSessionService {
     }
   }
 
-  private async saveBaselines(): Promise<void> {
+  private hasEmittedState: boolean = false;
+  private baselinesWriteQueue: Promise<void> = Promise.resolve();
+
+  private saveBaselines(): Promise<void> {
     if (!this.context) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      const sessions: Record<string, StoredSessionEntry> = {};
-      const now: number = Date.now();
-      for (const k of Object.keys(this.baselines)) {
-        const entry: StoredSessionEntry = {
-          upload: this.baselines[k].upload, download: this.baselines[k].download, at: now };
-        sessions[k] = entry;
+    const task = this.baselinesWriteQueue.then(async (): Promise<void> => {
+      if (!this.context) {
+        return;
       }
-      const stored: StoredBaselines = { v: SESSION_BASELINES_VERSION, sessions };
-      const path: string = this.baselinesPath();
-      const file: fileIo.File = await fileIo.open(path,
-        fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       try {
-        await fileIo.write(file.fd, JSON.stringify(stored));
-      } finally {
-        await fileIo.close(file).catch(() => {
-        });
+        const sessions: Record<string, StoredSessionEntry> = {};
+        const now: number = Date.now();
+        for (const k of Object.keys(this.baselines)) {
+          const entry: StoredSessionEntry = {
+            upload: this.baselines[k].upload, download: this.baselines[k].download, at: now };
+          sessions[k] = entry;
+        }
+        const stored: StoredBaselines = { v: SESSION_BASELINES_VERSION, sessions };
+        const path: string = this.baselinesPath();
+        const tempPath: string = path + '.tmp';
+        const file: fileIo.File = await fileIo.open(tempPath,
+          fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+        try {
+          await fileIo.write(file.fd, JSON.stringify(stored));
+        } finally {
+          await fileIo.close(file).catch(() => {
+          });
+        }
+        await fileIo.rename(tempPath, path);
+      } catch (e) {
+        console.warn('[TrafficSessionService] 保存会话基线失败: ' + (e as Error).message);
       }
-    } catch (e) {
-      console.warn('[TrafficSessionService] 保存会话基线失败: ' + (e as Error).message);
-    }
+    });
+    this.baselinesWriteQueue = task;
+    return task;
   }
 }

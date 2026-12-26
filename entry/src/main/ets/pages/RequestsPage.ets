@@ -188,7 +188,7 @@ export struct RequestsPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }.padding(10).width('100%').backgroundColor($r('sys.color.comp_background_primary')).borderRadius(8)
               }
-            }, (item: ConnectionInfo, index: number) => 'request-' + index)
+            }, (item: ConnectionInfo) => item.id)
             if (this.hasMore) {
               ListItem() {
                 Button(I18n.t('requests_load_more', this.visible, this.total), { type: ButtonType.Normal })
