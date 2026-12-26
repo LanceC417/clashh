@@ -349,6 +349,18 @@ export struct MonitorPage {
     });
   }
 
+  private async refreshConnections(): Promise<void> {
+    if (this.connBusy || !this.isConnected()) return;
+    this.connBusy = true;
+    this.connNotice = '';
+    this.connError = '';
+    try {
+      await desktopCore.refreshOnce();
+    } finally {
+      this.connBusy = false;
+    }
+  }
+
   private async refreshAfterConnectionChange(): Promise<void> {
     try {
       await desktopCore.refreshOnce();
@@ -404,7 +416,7 @@ export struct MonitorPage {
     Button(L(this.lang, '关闭', 'Close'))
       .height(this.fs(28)).padding({ left: 10, right: 10 }).borderRadius(7)
       .fontSize(this.fs(12)).fontColor(this.p().danger).backgroundColor(this.p().dangerSoft)
-      .enabled(this.isConnected() && !this.connBusy)
+      .enabled(this.isConnected() && !this.connBusy && !this.snap.connectionsFailed)
       .opacity(this.isConnected() && !this.connBusy ? 1 : 0.45)
       .onClick(() => { this.confirmCloseConnection(conn); })
   }
@@ -500,17 +512,28 @@ export struct MonitorPage {
             .width(this.compact ? 130 : 190).height(34).fontSize(this.fs(12)).fontColor(this.p().text)
             .backgroundColor(this.p().surface).border({ width: 1, color: this.p().border }).borderRadius(8)
             .onChange((value: string) => { this.connectionQuery = value; })
+          Button(L(this.lang, '刷新', 'Refresh')).type(ButtonType.Normal)
+            .height(this.fs(34)).padding({ left: 12, right: 12 }).borderRadius(9).fontSize(this.fs(12))
+            .fontColor(this.p().accent).backgroundColor(this.p().input)
+            .enabled(this.isConnected() && !this.connBusy)
+            .onClick(() => { void this.refreshConnections(); })
           Button(L(this.lang, '断开全部', 'Close all')).type(ButtonType.Normal)
             .height(this.fs(34)).padding({ left: 12, right: 12 }).borderRadius(9).fontSize(this.fs(12))
             .fontColor(this.p().danger).backgroundColor(this.p().input)
-            .enabled(this.isConnected() && !this.connBusy && this.snap.activeConnections.length > 0)
+            .enabled(this.isConnected() && !this.connBusy && !this.snap.connectionsFailed && this.snap.activeConnections.length > 0)
             .onClick(() => { this.confirmClearConnections(); })
         }.width('100%').alignItems(VerticalAlign.Center)
+        if (this.snap.connectionsFailed) {
+          this.banner(L(this.lang, '连接列表刷新失败，已有记录可能过期。请点“刷新”重试。',
+            'Could not load connections. Previous results may be stale. Select Refresh to retry.'), 'danger')
+        }
         if (this.connNotice.length > 0) { this.banner(this.connNotice, 'success') }
         if (this.connError.length > 0) { this.banner(this.connError, 'danger') }
         Divider().color(this.p().border)
         this.connectionTableHeader()
-        if (this.filteredConnections().length === 0) {
+        if (this.snap.connectionsFailed && this.snap.activeConnections.length === 0) {
+          Blank().height(12)
+        } else if (this.filteredConnections().length === 0) {
           Text(this.connectionQuery.trim().length > 0 && this.isConnected() ?
             L(this.lang, '没有匹配的连接', 'No matching connections') : L(this.lang, '暂无活动连接', 'No active connections'))
             .fontSize(this.fs(13)).fontColor(this.p().secondary).width('100%').padding(12).textAlign(TextAlign.End)
@@ -925,7 +948,7 @@ export struct MonitorPage {
           this.diagRow(L(this.lang, '所选节点 / 策略', 'Selected node / policy'), this.snap.selectedRoute || this.unknownText(), 'normal')
           this.diagRow(L(this.lang, '活动连接出口', 'Active-flow egress'), this.snap.currentNode === MULTIPLE_ACTIVE_EGRESSES ? L(this.lang, '多个出口 / 含未归因连接', 'Multiple / partly unattributed') : this.snap.currentNode || this.unknownText(), 'normal')
           this.diagRow(L(this.lang, '最近错误', 'Last error'), this.diagLastError(), this.snap.error.length > 0 ? 'danger' : 'normal')
-          this.diagRow(L(this.lang, '活动连接数', 'Active connections'), this.snap.connections.toString(), 'normal')
+          this.diagRow(L(this.lang, '活动连接数', 'Active connections'), this.snap.connectionsFailed ? '—' : this.snap.connections.toString(), 'normal')
           this.diagRow(L(this.lang, '核心内存占用', 'Core memory usage'), this.diagMemory(), 'normal')
         }.width('100%').backgroundColor(this.p().surface).borderRadius(12).border({ width: 1, color: this.p().border }).padding({ top: 2, bottom: 2 }).clip(true)
       }.width('100%').constraintSize({ maxWidth: 1680 }).padding({ bottom: 16 }).alignItems(HorizontalAlign.Start)

@@ -158,9 +158,11 @@ interface ConnectionInfo {
 interface ConnectionsResponse {
   downloadTotal: number;
   uploadTotal: number;
-  connections: ConnectionInfo[];
+  connections: ConnectionInfo[]; // 客户端归一化后的列表
 }
 ```
+
+内核原始响应中的 `connections` 类型为 `ConnectionInfo[] | null`。显式的 `null` 在解析后变为 `[]`，不影响 `uploadTotal` 和 `downloadTotal`。缺少该字段的对象不能当作空列表。
 
 ## 4. 流量、日志、内存
 
@@ -423,7 +425,7 @@ interface TrafficBreakdown {
 
 | 模型 | 关键语义与来源 |
 | --- | --- |
-| DesktopCoreSnapshot | [DesktopCoreService.ets](../../entry/src/main/ets/desktop/DesktopCoreService.ets)：phase（unconfigured/disconnected/checking/connecting/connected/disconnecting/error）、kind（tun/local）、profileId、mode、port、up/down、sessionUp/sessionDown、activeConnections；selectedRoute 为内核所选策略，currentNode 仅归纳活动连接叶子出口，无证据为空 |
+| DesktopCoreSnapshot | [DesktopCoreService.ets](../../entry/src/main/ets/desktop/DesktopCoreService.ets)：phase（unconfigured/disconnected/checking/connecting/connected/disconnecting/error）、kind（tun/local）、profileId、mode、port、up/down、sessionUp/sessionDown、activeConnections、connectionsFailed；connectionsFailed 为 true 时，列表可能保留同一会话的上次结果，不能用于判断当前出口；selectedRoute 为内核所选策略，currentNode 仅归纳活动连接叶子出口，无证据为空 |
 | DesktopConfigDraft | [DesktopConfigDraft.ets](../../entry/src/main/ets/desktop/DesktopConfigDraft.ets)：schema、uid、name、body、baseline、savedAt；本机持久草稿，与已保存配置分开 |
 | DesktopConfigPreview | [CoreSession.ets](../../entry/src/main/ets/service/CoreSession.ets)：通过 PreviewProfile / QueryAppliedProfile 返回真实构建的准备请求或最近成功下发，不是内核内部归一化结果 |
 | DesktopTrafficDocument / DesktopTrafficExportEnvelope | [DesktopTrafficLedger.ets](../../entry/src/main/ets/desktop/DesktopTrafficLedger.ets)：本地小时/日聚合及 profileNames，按配置 ID 和实际出口归因；未归因字节不猜测，导入仅替换本地账本聚合 |

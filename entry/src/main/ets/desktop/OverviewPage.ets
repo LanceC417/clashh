@@ -17,6 +17,7 @@ export struct OverviewPage {
   onNavigate: (tab: string) => void = (tab: string): void => {};
   @State private selectedKind: string = 'tun';
   @State private modeBusy: boolean = false;
+  @State private chooseGlobal: boolean = false;
   @State private modeError: string = '';
   private pageAlive: boolean = false;
   private modeVM: ProxyViewModel = new ProxyViewModel();
@@ -36,6 +37,7 @@ export struct OverviewPage {
       this.ipEpoch++;
       this.ipInfo = null; this.ipError = ''; this.ipBusy = false;
     }
+    if (this.snap.profileId !== state.profileId || this.snap.mode !== state.mode) this.chooseGlobal = false;
     this.snap = state;
     if (state.phase === "connected" && state.kind.length > 0) this.selectedKind = state.kind;
     this.scheduleAutoIp();
@@ -172,6 +174,7 @@ export struct OverviewPage {
   private requestMode(target: string): void {
     if (!this.canMode() || target === this.snap.mode) return;
     this.modeError = '';
+    this.chooseGlobal = false;
     if (this.snap.phase === 'connected') {
       this.getUIContext().showAlertDialog({
         title: L(this.lang, '切换代理模式？', 'Switch routing mode?'),
@@ -193,6 +196,10 @@ export struct OverviewPage {
       await this.modeVM.refresh(context, true);
       if (!this.pageAlive || this.snap.profileId !== profileId || !this.modeVM.hasProfile || this.modeVM.profileKey !== profileId || this.modeVM.error.length > 0) {
         throw new Error(this.modeVM.error || 'PROFILE_CHANGED');
+      }
+      if (target === 'global' && this.modeVM.needsGlobalChoice()) {
+        this.chooseGlobal = true;
+        return;
       }
       await this.modeVM.setMode(target);
       await desktopCore.refreshOnce();
@@ -314,6 +321,12 @@ export struct OverviewPage {
         }.padding(3).backgroundColor(this.p().input).borderRadius(9)
       }.width('100%')
       if (this.modeBusy) { Text(L(this.lang, '正在应用…', 'Applying…')).fontSize(this.fs(12)).fontColor(this.p().muted) }
+      if (this.chooseGlobal) {
+        Text(L(this.lang, '请在代理页的 GLOBAL 组选择出口，再切换到全局模式。',
+          'Choose an exit in the GLOBAL group on the Proxy page, then switch to Global.'))
+          .fontSize(this.fs(12)).fontColor(this.p().secondary)
+        this.utilityButton(L(this.lang, '选择全局出口', 'Choose global exit'), (): void => { this.onNavigate('proxy'); })
+      }
       if (this.modeError.length > 0) { Text(this.modeError).fontSize(this.fs(12)).fontColor(this.p().danger) }
       Text(L(this.lang, '接入方式与代理模式独立设置', 'Access and routing mode are independent')).fontSize(this.fs(12)).fontColor(this.p().muted)
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).backgroundColor(this.p().surface)
@@ -345,7 +358,7 @@ export struct OverviewPage {
       }.width('100%')
       Divider().color(this.p().border)
       Row({ space: 8 }) {
-        Text(L(this.lang, '活动连接 ', 'Active ') + this.snap.connections.toString()).fontSize(this.fs(12)).fontColor(this.p().secondary)
+        Text(L(this.lang, '活动连接 ', 'Active ') + (this.snap.connectionsFailed ? '—' : this.snap.connections.toString())).fontSize(this.fs(12)).fontColor(this.p().secondary)
         Blank()
         Text(L(this.lang, '本次接管流量 ', 'Session ') + formatBytes(this.snap.sessionUp + this.snap.sessionDown)).fontSize(this.fs(12)).fontColor(this.p().secondary)
       }.width('100%')

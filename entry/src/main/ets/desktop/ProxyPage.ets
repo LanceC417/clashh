@@ -742,7 +742,9 @@ export struct ProxyPage {
   }
 
   private canSelectNode(group: GroupRow, nodeName: string): boolean {
-    if (!group.manual || group.now === nodeName) return false;
+    if (!group.manual) return false;
+    // A default selection can match the node without a saved GLOBAL choice.
+    if (group.now === nodeName && !(group.name === 'GLOBAL' && this.vm.needsGlobalChoice())) return false;
     return this.canOperate();
   }
 
@@ -786,9 +788,9 @@ export struct ProxyPage {
     try {
       await this.vm.selectProxy(groupName, nodeName);
       this.syncViewState();
-      this.actionNotice = L(this.lang,
-        '已切换：' + groupName + ' → ' + nodeName,
-        'Switched: ' + groupName + ' → ' + nodeName);
+      this.actionNotice = groupName === 'GLOBAL' && this.vm.mode !== 'global'
+        ? L(this.lang, '已选全局出口 ' + nodeName + '，点“全局”生效。', 'Selected ' + nodeName + '. Select Global to use this exit.')
+        : L(this.lang, '已切换：' + groupName + ' → ' + nodeName, 'Switched: ' + groupName + ' → ' + nodeName);
     } catch (e) {
       this.actionError = L(this.lang, '切换节点失败：', 'Could not switch node: ') + displayError(e, this.lang);
       this.syncViewState();
@@ -908,6 +910,14 @@ export struct ProxyPage {
 
   private requestMode(target: string): void {
     if (!this.canSwitchMode(target)) return;
+    if (target === 'global' && this.vm.needsGlobalChoice()) {
+      this.clearDisplayFilters();
+      if (!this.isExpanded('GLOBAL')) this.toggleGroup('GLOBAL');
+      this.actionError = '';
+      this.actionNotice = L(this.lang, '请在 GLOBAL 组选择出口，再点“全局”。当前模式保持不变。',
+        'Choose an exit in GLOBAL, then select Global. Your current mode stays active.');
+      return;
+    }
     const snap: DesktopCoreSnapshot = desktopCore.state();
     if (snap.phase === 'connected') {
       const p: DesktopPalette = this.p();

@@ -36,6 +36,7 @@ export interface DesktopCoreSnapshot {
   version: string;
   memory: number;
   activeConnections: ConnectionInfo[];
+  connectionsFailed?: boolean;
   rateUpHistory: number[];
   rateDownHistory: number[];
   lastSampleAt: number;
@@ -60,7 +61,7 @@ interface LocalProxyReply {
 }
 
 interface RatePayload { up?: number; down?: number; }
-interface ConnectionsPayload { uploadTotal?: number; downloadTotal?: number; connections?: ConnectionInfo[]; }
+interface ConnectionsPayload { uploadTotal?: number; downloadTotal?: number; connections?: ConnectionInfo[] | null; }
 interface ProxyPayload { mode?: string; proxies?: Record<string, Proxy>; matchTarget?: string; }
 interface VersionPayload { version?: string; }
 interface MemoryPayload { memory?: number; heapInuse?: number; inuse?: number; }
@@ -330,6 +331,7 @@ export class DesktopCoreService {
       routeSignature: patch.routeSignature !== undefined ? patch.routeSignature : (patch.selectedRoute === '' ? '' : this.snapshot.routeSignature),
       version: patch.version !== undefined ? patch.version : this.snapshot.version,
       memory: patch.memory !== undefined ? patch.memory : this.snapshot.memory,
+      connectionsFailed: patch.connectionsFailed ?? (patch.activeConnections !== undefined ? false : this.snapshot.connectionsFailed),
       activeConnections: patch.activeConnections !== undefined ? patch.activeConnections : this.snapshot.activeConnections,
       rateUpHistory: patch.rateUpHistory !== undefined ? patch.rateUpHistory : this.snapshot.rateUpHistory,
       rateDownHistory: patch.rateDownHistory !== undefined ? patch.rateDownHistory : this.snapshot.rateDownHistory,
@@ -725,6 +727,7 @@ export class DesktopCoreService {
       let sessionUp = this.snapshot.sessionUp;
       let sessionDown = this.snapshot.sessionDown;
       let active: ConnectionInfo[] = [];
+      let connectionsFailed = true;
       let currentNode = '';
       let mode = this.snapshot.mode;
       let selectedRoute = this.snapshot.selectedRoute;
@@ -733,6 +736,7 @@ export class DesktopCoreService {
         const connectionRaw = await connPromise;
         if (this.disposed || epoch !== this.stateEpoch || sequence !== this.refreshSequence) return;
         const payload = JSON.parse(connectionRaw) as ConnectionsPayload;
+        if (payload.connections !== null && !Array.isArray(payload.connections)) throw new Error('INVALID_CONNECTION_LIST');
         const rawUp = typeof payload.uploadTotal === 'number' && Number.isFinite(payload.uploadTotal) && payload.uploadTotal >= 0 ? payload.uploadTotal : this.prevRawUp;
         const rawDown = typeof payload.downloadTotal === 'number' && Number.isFinite(payload.downloadTotal) && payload.downloadTotal >= 0 ? payload.downloadTotal : this.prevRawDown;
         if (!this.sawTotals) {
@@ -742,9 +746,15 @@ export class DesktopCoreService {
           if (rawDown >= this.prevRawDown) sessionDown += rawDown - this.prevRawDown;
           this.prevRawUp = rawUp; this.prevRawDown = rawDown;
         }
-        active = Array.isArray(payload.connections) ? payload.connections : [];
+        active = payload.connections ?? [];
         currentNode = activeEgressSummary(active);
-      } catch (_) {}
+        connectionsFailed = false;
+      } catch (_) {
+        // Keep the last list only within this session. Stale rows are not live egress evidence.
+        if (this.snapshot.kind === kind && this.snapshot.profileId === profileId && this.snapshot.startedAt === startedAt) {
+          active = this.snapshot.activeConnections;
+        }
+      }
       try {
         const payload = JSON.parse(await proxyPromise) as ProxyPayload;
         mode = payload.mode ?? mode;
@@ -782,6 +792,7 @@ export class DesktopCoreService {
       this.ticks++;
       this.patch({ phase: 'connected', kind: kind, profileId: profileId, profileName: profileName, mode: mode,
         port: port, startedAt: startedAt, error: '', up: up, down: down, sessionUp: sessionUp, sessionDown: sessionDown,
+        connectionsFailed: connectionsFailed,
         connections: active.length, currentNode: currentNode, selectedRoute: selectedRoute, routeSignature: routeSignature, version: version, memory: memory, activeConnections: active,
         rateUpHistory: this.rateSamplesUp.slice(), rateDownHistory: this.rateSamplesDown.slice(), lastSampleAt: Date.now() });
     } catch (e) {

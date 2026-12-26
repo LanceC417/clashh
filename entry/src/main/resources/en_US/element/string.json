@@ -1135,6 +1135,18 @@
       "value": "Subscription URL is missing a host name"
     },
     {
+      "name": "global_choice_hint",
+      "value": "Choose an exit in GLOBAL below, then tap Global. Your current mode stays active."
+    },
+    {
+      "name": "global_choice_saved",
+      "value": "Selected %s. Tap Global to use this exit."
+    },
+    {
+      "name": "global_choice_save_failed",
+      "value": "Could not save the global exit. Select it again."
+    },
+    {
       "name": "global_exit_unavailable",
       "value": "No usable exit node is available; the current mode was kept"
     },

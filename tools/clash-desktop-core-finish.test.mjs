@@ -233,3 +233,27 @@ test('desktop persisted and draft config overrides share the actual preview and 
   assert.match(builder,/validDesktopConfigOverride\(desktopConfig\)/);
   assert.ok(builder.indexOf('applyDesktopConfigOverride(rawConfig, desktopConfig)')<builder.indexOf('sanitizeSubscriptionConfig(rawConfig'));
 });
+
+test('idle connections clear rows and failures only retain same-session rows without an exit',async()=>{
+  let raw='{"connections":[{"id":"one","chains":["A"]}]}';
+  const {c}=coreHarness({[RPC.QueryConnections]:()=>raw});
+  await c.refreshOnce();
+  assert.equal(c.state().currentNode,'A');
+  for(const invalid of ['{}','{"connections":1}','null','not-json']){
+    raw=invalid;
+    await c.refreshOnce();
+    assert.equal(c.state().connectionsFailed,true);
+    assert.equal(c.state().activeConnections[0].id,'one');
+    assert.equal(c.state().currentNode,'');
+  }
+  raw='{"connections":null,"uploadTotal":24,"downloadTotal":42}';
+  await c.refreshOnce();
+  assert.equal(c.state().connectionsFailed,false);
+  assert.deepEqual(c.state().activeConnections,[]);
+  assert.equal(c.state().connections,0);
+  c.snapshot.profileId='other';
+  c.snapshot.activeConnections=[{id:'other-session'}];
+  raw='{}';
+  await c.refreshOnce();
+  assert.deepEqual(c.state().activeConnections,[]);
+});

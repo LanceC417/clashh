@@ -228,7 +228,8 @@ ArkTS `SocketProxyService` 提供，Go 侧 `startIpc` 未启用。
   且系统 VPN 网卡未被明确判定为不存在；完整响应另含 configRevision、localRunning、localStartedAt、localMixedPort；`params[0] === 'core-only'` 时返回
   `{"running":bool,"localRunning":bool}`，供状态轮询。
 - `QueryProxyGroup`：内核返回裸代理表时包装为 `{"proxies":{...},"mode":"rule|global|direct"}`。
-- `QueryConnections`：`with-monthly` 返回
+- `QueryConnections` 不带参数时返回 `ConnectionsResponse`。内核空闲时可能返回 `"connections": null` 或 `"connections": []`。两者都表示当前没有活动连接，累计上传和下载字节仍取自同一份响应。字段缺失或值为其他类型时，连接列表应报告读取失败。
+- `QueryConnections` 带 `with-monthly` 时返回
   `{"connections":"<ConnectionsResponse JSON>","monthly":MonthlyTrafficSnapshot,"anchor":SessionAnchor|null}`；
   其中 `connections` 是嵌套的 JSON 字符串。
 - `ChangeProxy`：NAPI `changeProxy` 成功返回空串，RPC 层转换为 `{"status":"ok"}`；非空返回值

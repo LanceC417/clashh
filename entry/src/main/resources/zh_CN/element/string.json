@@ -1111,6 +1111,18 @@
       "value": "订阅地址缺少主机名"
     },
     {
+      "name": "global_choice_hint",
+      "value": "请在下方 GLOBAL 组选好出口，再点“全局”。当前模式保持不变。"
+    },
+    {
+      "name": "global_choice_saved",
+      "value": "已选全局出口 %s，点“全局”生效"
+    },
+    {
+      "name": "global_choice_save_failed",
+      "value": "全局出口未保存，请重新选择"
+    },
+    {
       "name": "global_exit_unavailable",
       "value": "没有可用的出口节点，已保留当前模式"
     },
