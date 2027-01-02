@@ -336,6 +336,8 @@ ClashH 采用 **GPL-3.0-only** 开源许可。感谢 [mihomo](https://github.com
 
 作者：[LanceC417](https://github.com/LanceC417) · [LICENSE](LICENSE) · [第三方声明](NOTICE.md)
 
+学习、自用安装、协作 Fork 和推广原项目时可保留原标识。发布独立项目或应用时，请按许可证保留署名并注明代码来源。未经授权，不得将本项目的图标、Logo 或原创核心视觉用作自己的品牌。详见[品牌与署名说明](BRAND.md)及[视觉素材清单](ASSETS.md)。
+
 > ClashH 是代理客户端，不提供代理服务或订阅。自动检查仅在应用前台进行，备份为本地文件；协议与网络支持范围详见 [使用指南](docs/guide/user-guide.md)。请依法使用，本软件不提供任何担保。
 
 ## 隐私政策
